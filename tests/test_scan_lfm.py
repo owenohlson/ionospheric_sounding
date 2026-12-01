@@ -116,6 +116,24 @@ class ScanTests(unittest.TestCase):
 
 
 class StrongWaveformTests(unittest.TestCase):
+    def test_wide_waveform_found_under_another_stations_chirp(self):
+        """-220.58 kHz at 4 Hz barely defocuses at +/-50 Hz, and -150.73 kHz at 2 Hz sits on the hump a strong
+        -100.18 kHz / 4 Hz station leaves in its profile (060287_010274978 / 5584): both are still found,
+        and a lone strong station's waveform does not make the others' humps count as echoes."""
+        rng = np.random.default_rng(3)
+        t = np.arange(int(10 * FS)) / FS
+        x = (0.15 * chirp(t, -220576.401, 4.0, 0.0617, 0.1) + 0.15 * chirp(t, -150727.203, 2.0, 0.1385, -0.2)
+             + 3.0 * chirp(t, -100178.452, 4.0, 0.0213, 0.05))
+        x = (x + (rng.normal(size=t.size) + 1j * rng.normal(size=t.size)) / np.sqrt(2))[None].astype(np.complex64)
+        self.assertLess(lfm.bandwidth_test_offset_hz(FS, -99259.377, 2.0), 51)          # unchanged: 50 Hz
+        self.assertGreater(lfm.bandwidth_test_offset_hz(FS, -220576.401, 4.0), 150)
+        opts = scan_lfm.ScanOptions(use_table=False, blind=False, fine_seconds=8, verbose=False, suppress_sidebands=False,
+                                    candidates=[(-220576.401, 4.0), (-150727.203, 2.0), (-100178.452, 4.0),
+                                                (-49629.688, 4.0)])
+        r = scan_lfm.scan(x, FS, opts=opts)
+        self.assertEqual(sorted(c.bandwidth for c in r.found), [-220576.401, -150727.203, -100178.452])
+        self.assertEqual([c.bandwidth for c in r.rejected], [-49629.688])
+
     def test_pick_and_name(self):
         import strong_waveforms as sw
         res = dict(waveforms=[

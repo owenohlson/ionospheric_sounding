@@ -43,7 +43,7 @@ def main():
                                    args.output, args.vmin, args.vmax, rows,
                                    plots.delay_peaks_note(ru.strongest_delays(mean_db, delay)),
                                    cli.gap_footer(gaps.any(), view.gap_fill),
-                                   f"Time average ({int(finite.sum())} sweeps)")
+                                   f"Time average ({int(finite.sum())} sweeps)", utc0=view.utc_at(0.0))
     print(f"Wrote {args.output}")
 
 

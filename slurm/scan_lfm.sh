@@ -1,7 +1,7 @@
 #!/bin/bash
 #SBATCH --job-name=scan_lfm
 #SBATCH --account=def-peterdri
-#SBATCH --output=/project/6003738/onohlson/slurm/out/scan_lfm.out
+#SBATCH --output=out/scan_lfm.out
 #SBATCH --cpus-per-task=1
 #SBATCH --mem=32G
 #SBATCH --time=02:59:00
@@ -26,8 +26,14 @@ export XDG_CACHE_HOME="${SLURM_TMPDIR:-/tmp}/cache"
 mkdir -p "$MPLCONFIGDIR" "$XDG_CACHE_HOME"
 
 # Virtual environment
-source /project/6003738/onohlson/lwa_env/bin/activate
-cd /project/6003738/onohlson/tools
+# The project folder holds tools/, slurm/, data/, plots/ and lwa_env/ side by side. It is found from
+# where the job was submitted (submit from slurm/: cd slurm && sbatch scan_lfm.sh), or from this
+# script's folder when it is run with bash.
+HERE=${SLURM_SUBMIT_DIR:-$(cd "$(dirname "$0")" && pwd)}
+if [[ -d "$HERE/tools" ]]; then ROOT=$HERE; else ROOT=$(cd "$HERE/.." && pwd); fi
+[[ -d "$ROOT/tools" ]] || { echo "No tools/ folder next to $HERE: submit from the slurm folder"; exit 1; }
+source "$ROOT/lwa_env/bin/activate"
+cd "$ROOT/tools"
 
 # Load station data
 export LWA_SSMIF=$(pwd)/resources/ssmif/LD021_0001.tgz   # shipped in tools/resources
@@ -37,7 +43,7 @@ export LWA_SSMIF=$(pwd)/resources/ssmif/LD021_0001.tgz   # shipped in tools/reso
 # Check the raw file names in $RAW (add the extension if they have one).
 # Only --tstart .. --tstart + --duration is cut from each file (into $SLURM_TMPDIR).
 # 8 stands x both pols = 16 inputs; about 5-10 min per file.
-RAW=/home/onohlson/projects/def-peterdri/LWA_Data/2023-12-09
+RAW=${RAW:-/home/onohlson/projects/def-peterdri/LWA_Data/2023-12-09}
 STANDS=1,2,20,60,100,150,200,250
 
 # Run script

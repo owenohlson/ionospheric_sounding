@@ -15,8 +15,9 @@ Each log row is one finding (``kind``):
 * ``echo`` (delay-Doppler / sky maps): one signal over the whole run. The per-frame
   strongest cells and sky-map peaks are consolidated before writing (``consolidate``):
   cells within 0.5 ms of delay of a stronger one are the same echo whatever the frame;
-  the row has the median delay, Doppler (and range), SNR and direction (and
-  spreads), the station named most often and ``n_frames``. Gating and sweep-wrap
+  the row has the median delay, Doppler (and range) and SNR, the direction seen in the
+  most frames (median and spreads; other sky-map peaks attached to the echo are listed in
+  its notes), the station named most often for it and ``n_frames``. Gating and sweep-wrap
   copies are folded into their echo's ``copies``, echoes seen in fewer than 20% of the
   frames are left out, and at most 5 are kept per file and waveform, so a long video
   adds a few rows. Logs written before this are compacted at the next write;
@@ -47,6 +48,7 @@ import numpy as np
 LOG_NAME = "processing_summary.csv"
 MAX_SIGNALS = 5          # echoes kept per file and waveform from one delay-Doppler run
 MIN_FRACTION = 0.2       # ... each seen in at least this fraction of the run's frames
+DIRECTION_TOL_DEG = 5.0  # sky-map peaks of one echo within this angle on the sky are one direction
 LOG_COLUMNS = [
     "recorded_utc", "script", "input", "output", "file", "utc_start", "frame_t0_s", "frame_t1_s", "tuning_mhz",
     "kind", "bandwidth_hz", "sweep_rate_hz", "snr_db", "snr_kind", "delay_ms", "doppler_hz",
@@ -190,13 +192,46 @@ def _spread(values):
     return float(np.max(np.abs(v - np.median(v)))) if v.size else None
 
 
+def _sky_sep_deg(az1, el1, az2, el2):
+    """Angle between two directions on the sky [deg]."""
+    a1, e1, a2, e2 = (math.radians(x) for x in (az1, el1, az2, el2))
+    c = math.sin(e1) * math.sin(e2) + math.cos(e1) * math.cos(e2) * math.cos(a1 - a2)
+    return math.degrees(math.acos(max(-1.0, min(1.0, c))))
+
+
+def direction_groups(rows, az_col="az_deg", el_col="el_deg", tol_deg=DIRECTION_TOL_DEG):
+    """An echo's rows that have a direction, grouped by direction: a row joins the first group (in
+    the order the rows come, strongest first) whose first direction is within ``tol_deg`` on the sky.
+    Groups seen in the most frames come first (ties: the earlier group). Each is a dict with az, el
+    (its first direction), rows and frames.
+
+    With --looks the sky map's 2nd and 3rd peaks are recorded at the strongest cell of the beam
+    steered at them, which is often the main echo again (a sidelobe or another weak arrival does
+    not outshine it), so one echo collects several unrelated directions. Its own direction is the
+    one that recurs frame after frame."""
+    groups = []
+    for r in rows:
+        a, e = _num(r.get(az_col)), _num(r.get(el_col))
+        if a is None or e is None:
+            continue
+        g = next((g for g in groups if _sky_sep_deg(g["az"], g["el"], a, e) <= tol_deg), None)
+        if g is None:
+            g = dict(az=a, el=e, rows=[])
+            groups.append(g)
+        g["rows"].append(r)
+    for i, g in enumerate(groups):
+        g["frames"], g["order"] = len({str(r.get("frame_t0_s")) for r in g["rows"]}), i
+    return sorted(groups, key=lambda g: (-g["frames"], g["order"]))
+
+
 def consolidate(rows, total_frames=None, max_signals=MAX_SIGNALS, min_fraction=MIN_FRACTION, tol_ms=0.5):
     """One run's 'echo' and 'doa' rows (one per cell per frame) -> one 'echo' row per signal.
 
     Cells of the same file and waveform within ``tol_ms`` of delay (mod the sweep) of a stronger
-    cell are one signal, whatever the frame. Its row has the median delay, Doppler (with its range),
-    SNR and direction over the frames (with the spreads), the station named most often, and
-    ``n_frames``. Gating and sweep-wrap copies of a stronger signal are folded into its ``copies``.
+    cell are one signal, whatever the frame. Its row has the median delay, Doppler (with its range)
+    and SNR over the frames, its direction (the median of the sky-map direction seen in the most
+    frames, ``direction_groups``, with the spreads; other directions go to the notes), the station
+    named most often for that direction, and ``n_frames``. Gating and sweep-wrap copies of a stronger signal are folded into its ``copies``.
     Signals seen in fewer than ``min_fraction`` of the frames are left out, and at most
     ``max_signals`` are kept per file and waveform (most frames first, then strongest). Other kinds
     of rows pass through. Returns (rows, number of signals left out)."""
@@ -264,16 +299,19 @@ def consolidate(rows, total_frames=None, max_signals=MAX_SIGNALS, min_fraction=M
         t0 = [_num(r.get("frame_t0_s")) for r in rs if _num(r.get("frame_t0_s")) is not None]
         t1 = [_num(r.get("frame_t1_s")) for r in rs if _num(r.get("frame_t1_s")) is not None]
         row["frame_t0_s"], row["frame_t1_s"] = (min(t0) if t0 else None), (max(t1) if t1 else None)
+        named_rows, others = rs, []
         for az_col, el_col, sp in (("look_az_deg", "look_el_deg", False), ("az_deg", "el_deg", True)):
-            dirs = [(_num(r.get(az_col)), _num(r.get(el_col))) for r in rs]
-            dirs = [x for x in dirs if None not in x]
+            groups = direction_groups(rs, az_col, el_col)
             row[az_col] = row[el_col] = None
-            if dirs:
-                row[az_col], az_sp = _circ_median_deg([a for a, _ in dirs])
-                row[el_col] = float(np.median([e for _, e in dirs]))
+            if groups:
+                main = groups[0]["rows"]
+                row[az_col], az_sp = _circ_median_deg([_num(r[az_col]) for r in main])
+                el = [_num(r[el_col]) for r in main]
+                row[el_col] = float(np.median(el))
                 if sp:
-                    row["az_spread_deg"], row["el_spread_deg"] = az_sp, _spread([e for _, e in dirs])
-        named = Counter(r["station"] for r in rs if r.get("station"))
+                    row["az_spread_deg"], row["el_spread_deg"] = az_sp, _spread(el)
+                    named_rows, others = main, groups[1:]
+        named = Counter(r["station"] for r in named_rows if r.get("station"))
         if named:
             label = named.most_common(1)[0][0]
             ref = next(r for r in rs if r.get("station") == label)
@@ -285,6 +323,11 @@ def consolidate(rows, total_frames=None, max_signals=MAX_SIGNALS, min_fraction=M
         row["copies"] = _join_copies(r.get("copies") for r in rs)
         row["notes"] = (f"{len(frames)} of {total} frame(s); SNR median {row['snr_db']:.1f}, "
                         f"max {max(st):.1f} dB" if st else f"{len(frames)} of {total} frame(s)")
+        if others:
+            row["notes"] += "; direction az {:.1f} el {:.1f} in {} frame(s), also ".format(
+                row["az_deg"], row["el_deg"], len({str(r.get("frame_t0_s")) for r in named_rows})) + ", ".join(
+                f"az {g['az']:.1f} el {g['el']:.1f} ({g['frames']})" for g in others[:3]) + (
+                f" and {len(others) - 3} more" if len(others) > 3 else "")
         c["row"] = row
 
     # gating / sweep-wrap copies of a stronger signal

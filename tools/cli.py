@@ -62,8 +62,13 @@ def add_plot_output(p, video=False):
         g.add_argument("--framerate", type=float, default=2.0)
         g.add_argument("--keep-frames", action="store_true")
         g.add_argument("--max-frames", type=int, default=None)
+        g.add_argument("--still", choices=["first", "middle", "last", "none"], default="middle",
+                       help="Also save this frame of the video as <name>_frame.png next to it")
     else:
         g.add_argument("--output", required=True, help="Output PNG")
+    g.add_argument("--no-metadata", action="store_true", help="Leave out the parameter table beside the plot")
+    g.add_argument("--time-axis", choices=["utc", "seconds"], default="utc",
+                   help="Time axes in UTC (when the recording's start is known) or in seconds on the file's time axis")
     g.add_argument("--title", default=None)
     g.add_argument("--vmin", type=float, default=None,
                    help="Colour/axis minimum [dB above the map's median; spectra: dB re peak] (default 0; -40)")
@@ -215,6 +220,10 @@ def uses_array(args):
 
 
 def validate(p, args):
+    if hasattr(args, "no_metadata"):              # plot settings that apply to every figure of the run
+        import plotting_utils
+        plotting_utils.SHOW_INFO = not args.no_metadata
+        plotting_utils.TIME_AXIS = args.time_axis
     for name in ("integration_time", "hop_time", "framerate", "estimator_sweeps", "max_frames"):
         value = getattr(args, name, None)
         if value is not None and value <= 0:

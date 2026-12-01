@@ -62,13 +62,13 @@ def main():
     footer = cli.gap_footer(pp["gaps"].any(), view.gap_fill)
     if args.kind == "delay-time":
         plots.plot_phase_doppler_delay_time(t, delay, fd, lim, args.title or "Phase-derived Doppler", args.output,
-                                            rows, footer=footer)
+                                            rows, footer=footer, utc0=view.utc_at(0.0))
     else:
         edges = np.linspace(lim[0], lim[1], args.fd_bins + 1)
         grid = ru.phase_doppler_histogram(fd, power_db, edges, args.bin_combine)
         rows += [("Delay band", f"{delay[0]:.3f}-{delay[-1]:.3f} ms"), ("Bin combine", args.bin_combine)]
         plots.plot_phase_doppler_time(t, 0.5 * (edges[:-1] + edges[1:]), grid, args.title or "Phase-derived Doppler vs time",
-                                      args.output, args.vmin, args.vmax, rows, footer=footer)
+                                      args.output, args.vmin, args.vmax, rows, footer=footer, utc0=view.utc_at(0.0))
     print(f"Wrote {args.output}")
 
 

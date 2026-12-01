@@ -29,13 +29,47 @@ class PlotScaleTests(unittest.TestCase):
             plots.save = real_save
             plots.plt.close("all")
 
+    def test_lfm_scan_waveform_colours_and_table_markers(self):
+        """#1 blue, #2 cyan; #1's lag peak in its colour, #2 (found from the station table) an open marker."""
+        import scan_lfm
+        k = np.linspace(-3e6, 3e6, 2001)
+        p = np.ones_like(k)
+        p[[1000 + 66, 1000 + 34]] = (1e4, 300)                          # -198.5 and -102.9 kHz/s
+        a = scan_lfm.Candidate(-99259.377, 2, ["lag"], "table", lag_k=k[1066])
+        b = scan_lfm.Candidate(-51467.827, 2, ["table BML1"], "table, no lag peak")
+        a.bandwidth, b.bandwidth = k[1066] / 2, k[1034] / 2
+        for c in (a, b):
+            c.best_bandwidth, c.delay_ms, c.profile = c.bandwidth, np.linspace(0, 500, 50), np.ones(50)
+        seen = {}
+        real_save = plots.save
+
+        def grab(fig, path, **kw):
+            ax = fig.axes[0]
+            seen["peaks"] = [(l.get_markeredgecolor(), l.get_markerfacecolor()) for l in ax.lines
+                             if l.get_marker() == "v"]
+            seen["legend"] = [t.get_text() for t in ax.get_legend().get_texts()]
+        plots.save = grab
+        try:
+            plots.plot_lfm_scan(k, p, [(k[1066], 40.0)], [], [a, b], "scan", "unused.png")
+        finally:
+            plots.save = real_save
+            plots.plt.close("all")
+        self.assertEqual(seen["peaks"][0][0], "#1f77b4")                # #1's peak, blue
+        self.assertEqual(seen["peaks"][1], ("#17becf", "none"))         # #2: open, cyan
+        self.assertTrue(any("station table" in t for t in seen["legend"]))
+
     def test_sky_map_layout_ignores_the_panel_text(self):
         """Station-panel text of any length leaves the figure size and the maps where they are."""
         az, el = np.arange(0, 361, 10.0), np.arange(0, 91, 10.0)
         maps = [np.random.default_rng(0).random((el.size, az.size)) + 1]
         texts = [["HF radar sources: HFRnet built-in table"],
                  ["x" * 140, "  NET: " + ", ".join(f"S{i:02d}" for i in range(40)), "short"],
-                 []]
+                 [],
+                 [dict(kind="title", text="27 active station configurations match this waveform", note="9 ~"),
+                  dict(kind="pairs", rows=[("NET", ", ".join(f"S{i:02d}" for i in range(60)))]),
+                  dict(kind="peak", name="Peak 1", where="az -92.0°, el 23.0°", verdict="SCCI (USC)", named=True),
+                  dict(kind="table", columns=["Station", "Bearing", "Δaz", "Distance", "Fit"],
+                       rows=[["SCCI", "-90.9°", "-1.1°", "1005 km", "1F 242 km"]] * 30, bold=[True] + [False] * 29)]]
         layouts = []
         for side in texts:
             captured = {}

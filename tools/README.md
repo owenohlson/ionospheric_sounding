@@ -1,4 +1,10 @@
-# Processing pipeline
+# LWA CODAR processing tools
+
+Tools for studying ionospheric waves with LWA TBN recordings of CODAR (LFM-CW) HF radars: from the
+raw recording to delay-Doppler maps, phase-derived Doppler, array sky maps and the HF radar behind
+each echo. On Fir they live in `~/project/$USER/lwa_radar/contrib/onohlson/tools/`.
+
+## Processing pipeline
 
 ```
 raw TBN (preprocess_tbn.py: report / cut, optional) ┐
@@ -41,7 +47,328 @@ The phase path (RDC2P) is per-channel and combined without phases, so it has no
 array stage. Array processing (RDC3, beamformed plots, sky maps) uses the FFT
 path.
 
-## Where the code lives
+## Environment
+
+Cluster jobs run on Fir. The project folder `~/project/$USER/lwa_radar/contrib/onohlson/` holds
+`tools/`, `slurm/`, `data/`, `plots/` and the virtual environment `lwa_env/` side by side. The job
+scripts in `slurm/` find it from where they are submitted (`cd slurm && sbatch <script>.sh`) and use
+only paths relative to it, apart from the raw recordings (`RAW`), so the folder can be moved or
+copied as a whole.
+
+| | |
+| --- | --- |
+| Modules | `module load StdEnv/2023 python/3.11 scipy-stack gsl fftw hdf5` (as in `slurm/slurm_all.sh`; gsl and fftw are needed to build LSL) |
+| Python | 3.11 (the `python/3.11` module), in a virtual environment |
+| LSL | 3.0.8. Used only for station metadata (SSMIF, stand positions, cable delays); samples are read by our own TBN reader. LSL 4.x failed to read the binary SSMIF inside `LD021_0001.tgz` in our tests |
+| Packages | numpy, scipy, matplotlib (from `scipy-stack`), h5py, soundfile (WAV input only) |
+| Other | `ffmpeg` on the `PATH` for the videos |
+| Job variables | `LWA_SSMIF` (station description), `LFM_SUMMARY` (processing summary), `MPLCONFIGDIR` (set by `slurm_all.sh`) |
+
+Versions tested on the development machine (`lwa_env`, macOS): Python 3.12.2, lsl 3.0.8,
+numpy 2.4.2, scipy 1.17.0, matplotlib 3.10.8, h5py 3.15.1, soundfile 0.13.1; LSL's own
+requirements came with it (astropy 7.2.0, aipy 3.0.6, ephem 4.2, healpy 1.19.0, jplephem 2.24,
+pyyaml 6.0.3, pytz 2025.2). Record the versions on Fir with `pip freeze` after building the
+environment:
+
+```bash
+module load StdEnv/2023 python/3.11 scipy-stack gsl fftw hdf5
+python -m venv ~/project/$USER/lwa_radar/contrib/onohlson/lwa_env
+source ~/project/$USER/lwa_radar/contrib/onohlson/lwa_env/bin/activate
+pip install --upgrade pip
+pip install h5py soundfile lsl==3.0.8
+pip freeze > ~/project/$USER/lwa_radar/contrib/onohlson/tools/requirements_fir.txt
+```
+
+Tests: `python -m unittest discover -s tests` from `~/project/$USER/lwa_radar/contrib/onohlson/`
+(needs h5py and soundfile; not LSL, because a fake station and synthetic TBN bytes are used).
+
+## Data files
+
+### Recordings
+
+LWA1 (station `VL`, 34.0689 N, 107.6284 W), session LD021, 2023-12-09: ten TBN files of
+about 15 minutes each, 100 kHz sample rate, all 520 inputs, one tuning per file.
+
+| File | Full path on Fir | Tuning [MHz] | Start (UTC) |
+| --- | --- | --: | --- |
+| 060287_010274515 | `/home/onohlson/projects/def-peterdri/LWA_Data/2023-12-09/060287_010274515` | 13.50 | 16:01:00 |
+| 060287_010274635 | `/home/onohlson/projects/def-peterdri/LWA_Data/2023-12-09/060287_010274635` | 16.15 | 16:16:20 |
+| 060287_010274747 | `/home/onohlson/projects/def-peterdri/LWA_Data/2023-12-09/060287_010274747` | 24.55 | 16:30:40 |
+| 060287_010274866 | `/home/onohlson/projects/def-peterdri/LWA_Data/2023-12-09/060287_010274866` | 25.60 | 16:47:00 |
+| 060287_010274978 | `/home/onohlson/projects/def-peterdri/LWA_Data/2023-12-09/060287_010274978` | 26.31 | 17:02:20 |
+| 060287_010275122 | `/home/onohlson/projects/def-peterdri/LWA_Data/2023-12-09/060287_010275122` | 13.50 | 17:17:40 |
+| 060287_010275234 | `/home/onohlson/projects/def-peterdri/LWA_Data/2023-12-09/060287_010275234` | 16.15 | 17:33:00 |
+| 060287_010275353 | `/home/onohlson/projects/def-peterdri/LWA_Data/2023-12-09/060287_010275353` | 24.55 | 17:48:20 |
+| 060287_010275465 | `/home/onohlson/projects/def-peterdri/LWA_Data/2023-12-09/060287_010275465` | 25.60 | 18:03:40 |
+| 060287_010275584 | `/home/onohlson/projects/def-peterdri/LWA_Data/2023-12-09/060287_010275584` | 26.31 | 18:18:30 |
+
+`slurm_all.sh` exports from `~/project/$USER/lwa_radar/contrib/onohlson/data/<file>_preprocessed.dat`
+instead when that file exists (a copy cut with `preprocess_tbn.py`).
+
+### Shipped with the code
+
+Everything the scripts read besides the recordings is in `tools/resources/`, so copying
+`tools/` is all a machine needs.
+
+| File | Full path on Fir | Used by | What |
+| --- | --- | --- | --- |
+| `LD021_0001.tgz` | `~/project/$USER/lwa_radar/contrib/onohlson/tools/resources/ssmif/LD021_0001.tgz` | every script that reads LWA data (through `$LWA_SSMIF` or `--ssmif`) | station description for 2023-12-09: stand positions, cable delays, status flags, digitizer map |
+| `hfrnet_stations.csv` | `~/project/$USER/lwa_radar/contrib/onohlson/tools/resources/hfrnet_stations.csv` | `scan_lfm`, `codar_stations`, sky maps with `--codar-stations`, `plot_station_map` | HFRnet station table: waveforms, positions, dates (`codar_stations.py --add` merges new exports) |
+| `map_outlines.npz` | `~/project/$USER/lwa_radar/contrib/onohlson/tools/resources/map_outlines.npz` | `plot_station_map` | Natural Earth coastlines, borders and states (`map_utils.py --build`) |
+| `giro_stations.txt` | `~/project/$USER/lwa_radar/contrib/onohlson/tools/resources/giro_stations.txt` | `plot_station_map` | GIRO ionosonde list (DIDBase Fast Station List) |
+| `giro/<URSI>_2023-12-09.txt` | `~/project/$USER/lwa_radar/contrib/onohlson/tools/resources/giro/` (`AL945`, `AU930`, `BC840`, `IF843`) | `plot_station_map`, `ionosonde` | GIRO FastChar characteristics for the hop-count estimates |
+
+### Products
+
+Made by `slurm/slurm_all.sh`; the layout is under "Everything for every file (cluster)" below.
+
+| What | Full path on Fir |
+| --- | --- |
+| RDC1 of one waveform | `~/project/$USER/lwa_radar/contrib/onohlson/data/<file>_rdc1_<tag>_<window>.h5`, e.g. `060287_010274515_rdc1_bw99p259_fsweep2_d14p2-18p2ms.h5` |
+| x-pol calibration | `~/project/$USER/lwa_radar/contrib/onohlson/data/<file>_x_cal_<tag>.h5` (and `.csv`) |
+| Plots and videos | `~/project/$USER/lwa_radar/contrib/onohlson/plots/2023-12-09/<file>/` |
+| Processing summary | `~/project/$USER/lwa_radar/contrib/onohlson/plots/2023-12-09/processing_summary.csv` and `processing_summary_merged.csv` |
+
+## Scripts
+
+Every script runs from `tools/`; `python <script>.py --help` lists all of its options. The
+stages a script accepts:
+
+| Script | Raw TBN/WAV | RDC0 | RDC1 | RDC2 | RDC2P | RDC3 |
+| --- | :-: | :-: | :-: | :-: | :-: | :-: |
+| `plot_spectrogram.py` | ✓ | ✓ | | | | |
+| `plot_power_delay_profile.py` | ✓ | ✓ | ✓ | ✓ * | | |
+| `plot_doppler_time.py` | ✓ | ✓ | ✓ | ✓ * | | |
+| `plot_delay_doppler.py` / `sliding_delay_doppler.py` | ✓ | ✓ | ✓ | ✓ | | ✓ |
+| `plot_phase_doppler.py` / `sliding_phase_delay_doppler.py` | ✓ | ✓ | ✓ | ✓ * | ✓ | |
+| `calibrate_array.py`, `export_rdc3.py` | ✓ | ✓ | ✓ | ✓ | | |
+| `check_array_calibration.py` | | ✓ | ✓ | ✓ | | |
+| `scan_lfm.py` | ✓ | ✓ | | | | |
+
+\* uses the RDC1 kept inside the RDC2 file. Below, "SSMIF" is
+`~/project/$USER/lwa_radar/contrib/onohlson/tools/resources/ssmif/LD021_0001.tgz` and "the
+recordings" are the files in `/home/onohlson/projects/def-peterdri/LWA_Data/2023-12-09/`.
+
+### Check a recording
+
+#### `preprocess_tbn.py`
+Scans a raw TBN file's frame headers (no LSL): tuning, start UTC, complete, partial, missing and
+late captures, and gaps. Optionally cuts time ranges into new TBN files. Exports do not need a
+cut file: they place every frame by its timetag.
+* **In:** a raw TBN recording.
+* **Out:** a report on stdout (`--report-only`); with `--tstart/--tend` a cut TBN file (`--output`,
+  default `<input>_<tstart>-<tend>s`), or consecutive files with `--chunk SECONDS`.
+* **Data files:** the recordings, e.g. `/home/onohlson/projects/def-peterdri/LWA_Data/2023-12-09/060287_010274515`.
+
+### Find the waveforms
+
+#### `scan_lfm.py`
+Finds every chirp waveform in a recording: bandwidth, sweep rate, echo delays and SNR of each
+CODAR present, blind (lag-product spectrum) and from the station table. Delay profiles use the
+whole-sweep matched filter with the gating sidebands removed (`--keep-sidebands` keeps them).
+* **In:** a raw recording or RDC0 (`slurm_all.sh`: stands 1,2,20,60,100,150,200,250, both pols,
+  20 s from 60 s in).
+* **Out:** a four-panel PNG (`--output`), the results as JSON (`--json`), and `waveform` rows in
+  the processing summary.
+* **Data files:** the recordings; SSMIF; `~/project/$USER/lwa_radar/contrib/onohlson/tools/resources/hfrnet_stations.csv`.
+
+#### `strong_waveforms.py`
+Picks the strong waveforms from a `scan_lfm.py --json` result and gives each a delay window, for
+shell scripts (`slurm_all.sh` uses it to decide what to export).
+* **In:** a scan JSON, e.g. `~/project/$USER/lwa_radar/contrib/onohlson/plots/2023-12-09/060287_010274515/060287_010274515_lfm_scan.json`.
+* **Out:** tab-separated lines on stdout: bandwidth, sweep rate, delay window, file tag, SNR, echo
+  delays, window name, plot label.
+* **Data files:** none besides the JSON.
+
+### Export data cubes
+
+Each export writes one HDF5 file whose metadata records every choice made so far. Exports from a
+raw file stream sweep by sweep, so no RDC0 is stored on the way.
+
+#### `export_rdc0.py`
+Cuts a raw recording into sweeps on the UTC-aligned sweep grid.
+* **In:** a raw TBN/WAV recording.
+* **Out:** RDC0 (adc, sweeps, channels) HDF5 (`--output`; `--dry-run` prints the size). About 4×
+  the TBN size, so for short test cuts only.
+* **Data files:** the recordings; SSMIF.
+
+#### `export_rdc1.py`
+Range compression: circular matched filter against the whole sweep (default), or dechirp + FFT
+(`--range-method dechirp`). `--suppress-sidebands` removes the gating-sideband comb of one echo.
+* **In:** a raw recording or RDC0.
+* **Out:** RDC1 (delay, sweeps, channels) HDF5, cropped to `--d-min/--d-max`.
+* **Data files:** the recordings; SSMIF.
+
+#### `export_rdc2.py`
+Doppler FFT in frames of `--integration-time`, stepped by `--hop-time`; keeps the RDC1 it came
+from unless `--no-keep-rdc1`.
+* **In:** a raw recording, RDC0, RDC1, or an RDC2 that kept its RDC1.
+* **Out:** RDC2 (frames, delay, Doppler, channels) HDF5.
+* **Data files:** the recordings (raw input); SSMIF.
+
+#### `export_rdc2p.py`
+Phase-derived Doppler: sweep-to-sweep (lag-1) products per channel.
+* **In:** a raw recording, RDC0 or RDC1.
+* **Out:** RDC2P (delay, estimates, channels) HDF5.
+* **Data files:** the recordings (raw input); SSMIF.
+
+#### `export_rdc3.py`
+Beamforms one polarization of the array into stored beams (`--look AZ,EL`, repeatable; without
+it one beam per frame is aimed at the strongest signal).
+* **In:** a raw recording, RDC0, RDC1 or RDC2; optionally `--calibration CAL.h5`.
+* **Out:** RDC3 (frames, delay, Doppler, beams) HDF5.
+* **Data files:** SSMIF; the calibration file, e.g.
+  `~/project/$USER/lwa_radar/contrib/onohlson/data/060287_010274515_x_cal_bw99p259_fsweep2.h5`.
+
+### Plots
+
+Plots are in relative dB (see "Power scale" below). Each accepts any stage in the table above; raw
+input is first cut into a temporary file in `$SLURM_TMPDIR`.
+
+#### `plot_spectrogram.py`
+Spectrogram (frequency vs time) of raw samples, or the averaged spectrum (`--average`);
+`--overlay-lfm` draws the estimated chirp.
+* **In:** a raw recording or RDC0 with whole sweeps (`slurm_all.sh`: first 5 s, first stand).
+* **Out:** PNG (`--output`), dB below the peak.
+* **Data files:** the recordings; SSMIF.
+
+#### `plot_power_delay_profile.py`
+Compressed power vs delay and time, with its time average beside it.
+* **In:** raw, RDC0, RDC1 or RDC2 (`--stands all` sums every input; `--navg` sweeps per column).
+* **Out:** PNG.
+* **Data files:** SSMIF; e.g. `~/project/$USER/lwa_radar/contrib/onohlson/data/060287_010274515_rdc1_bw99p259_fsweep2_d14p2-18p2ms.h5`.
+
+#### `plot_doppler_time.py`
+Doppler spectrum vs time for one delay band.
+* **In:** raw, RDC0, RDC1 or RDC2.
+* **Out:** PNG.
+* **Data files:** SSMIF; an RDC1 as above.
+
+#### `plot_delay_doppler.py`
+One delay-Doppler map: one stand, an incoherent sum, or array beams (`--beamformer
+conventional|mvdr`, with `--calibration`). Optionally sky maps (`--angle-output`), the beam
+pattern, and the HF radar behind each sky-map peak (`--codar-stations`).
+* **In:** any stage, raw to RDC3; optionally a calibration file.
+* **Out:** PNG; sky-map PNG (`--angle-output`); beam-pattern PNG (`--beam-pattern-output`); `echo`
+  rows in the processing summary.
+* **Data files:** SSMIF; the calibration file; with `--codar-stations`,
+  `~/project/$USER/lwa_radar/contrib/onohlson/tools/resources/hfrnet_stations.csv`.
+
+#### `sliding_delay_doppler.py`
+The same as a video: one frame per `--integration-time`, stepped by `--hop-time`. Array beams
+without `--look-az/--look-el` are re-aimed every frame.
+* **In:** as `plot_delay_doppler.py` (`slurm_all.sh`: the waveform's RDC1, x pol, MVDR, 120 s / 30 s).
+* **Out:** a directory (`--output`) with `delay_doppler.mp4` and one frame of it as
+  `delay_doppler_frame.png` (`--still first|middle|last|none`, default middle), `look_directions.csv`
+  for aimed beams, and the frames with `--keep-frames`; `--angle-output DIR` adds `angle_maps.mp4`
+  and `angle_maps_frame.png`; `echo` rows in the processing summary.
+* **Data files:** as `plot_delay_doppler.py`.
+
+#### `plot_phase_doppler.py`
+Phase-derived Doppler (sweep-to-sweep phase change): `--kind delay-time` (delay vs time coloured
+by Doppler) or `--kind doppler-time` (Doppler vs time coloured by power).
+* **In:** RDC2P, or raw / RDC0 / RDC1 / RDC2.
+* **Out:** PNG.
+* **Data files:** SSMIF; e.g. `~/project/$USER/lwa_radar/contrib/onohlson/data/060287_010274515_rdc2p.h5`.
+
+#### `sliding_phase_delay_doppler.py`
+Video of phase-derived Doppler: one frame per estimate (`--frame-step` skips estimates), Doppler
+vs delay coloured by power.
+* **In:** RDC2P, or raw / RDC0 / RDC1.
+* **Out:** a directory (`--output`) with `phase_doppler.mp4` and `phase_doppler_frame.png` (`--still`).
+* **Data files:** SSMIF; an RDC2P as above.
+
+### Array calibration
+
+#### `calibrate_array.py`
+Per-stand phase self-calibration from the strongest echo cells (see "Array calibration" below),
+with held-out validation and stand flags.
+* **In:** raw, RDC0, RDC1 or RDC2, one polarization (`slurm_all.sh`: x pol, 10 s frames).
+* **Out:** calibration HDF5 (`--output`), per-stand table (`--csv`), report on stdout.
+* **Data files:** SSMIF; e.g. `~/project/$USER/lwa_radar/contrib/onohlson/data/060287_010274515_rdc1_bw99p259_fsweep2_d14p2-18p2ms.h5`.
+
+#### `check_array_calibration.py`
+How much of each strong cell a single plane wave explains (eta), for several cable-phase variants;
+`--calibration` adds the self-calibration as one more.
+* **In:** RDC0, RDC1 or RDC2; optionally a calibration file.
+* **Out:** report on stdout; per-stand residuals (`--csv`).
+* **Data files:** SSMIF; the calibration file.
+
+### Sources and paths
+
+#### `codar_stations.py`
+Shows the HFRnet station table, merges new HFRnet exports into it (`--add`), or gives the hop
+count of one station's echo (`--hops CODE ELEVATION`).
+* **In:** nothing, HFRnet station-list CSVs (`--add`), or a station code and elevation.
+* **Out:** stdout; with `--add` the updated table.
+* **Data files:** `~/project/$USER/lwa_radar/contrib/onohlson/tools/resources/hfrnet_stations.csv`.
+
+#### `plot_station_map.py`
+Map of the receiver, the HF radar stations, their great-circle paths and reflection points, with
+the hop count each signal's elevation implies (from GIRO ionosondes where available).
+* **In:** the processing summary (`--from-summary`; `--files` and `--min-snr` narrow it), or
+  stations by hand (`--stations CODE@ELEV`).
+* **Out:** PNG; the path table (`--csv`); `path` rows in the processing summary.
+* **Data files:** `~/project/$USER/lwa_radar/contrib/onohlson/plots/2023-12-09/processing_summary.csv`;
+  `~/project/$USER/lwa_radar/contrib/onohlson/tools/resources/hfrnet_stations.csv`, `map_outlines.npz`,
+  `giro_stations.txt` and `giro/` (same folder).
+
+#### `ionosonde.py`
+The hop options of one path from GIRO ionosonde data (electron-density profile, virtual heights,
+low and high rays).
+* **In:** `--data` folder, `--path RXLAT,RXLON,TXLAT,TXLON`, `--freq`, `--time`, optionally `--elevation`.
+* **Out:** stdout.
+* **Data files:** `~/project/$USER/lwa_radar/contrib/onohlson/tools/resources/giro/`.
+
+#### `map_utils.py`
+Rebuilds the map outline file from Natural Earth downloads (`--build`).
+* **In:** the Natural Earth 1:50m coastline, admin-0 and admin-1 line zips (not shipped).
+* **Out:** `~/project/$USER/lwa_radar/contrib/onohlson/tools/resources/map_outlines.npz` (or `--output`).
+* **Data files:** the downloads only.
+
+### Bookkeeping
+
+#### `rdc_info.py`
+One line per RDC or calibration file (stages, bandwidth, sweep rate, delays, channels, range method,
+station description); `--full` adds every metadata key and the history; `--find DIR` names an
+existing file that can be reused (as `slurm_all.sh` does); `--rename` prints `mv` commands for the
+standard names. Needs only h5py.
+* **In:** HDF5 files, e.g. `~/project/$USER/lwa_radar/contrib/onohlson/data/*.h5`.
+* **Out:** stdout.
+* **Data files:** the HDF5 files given.
+
+#### `summary_utils.py`
+Prints the merged processing summary: one row per signal (`--min-db` filters it). The merged
+file `processing_summary_merged.csv` itself is rewritten by every script that records into the log.
+* **In:** `processing_summary.csv` (default `$LFM_SUMMARY`).
+* **Out:** stdout; the filtered table with `--csv`.
+* **Data files:** `~/project/$USER/lwa_radar/contrib/onohlson/plots/2023-12-09/processing_summary.csv`.
+
+### Simulation and other tools
+
+#### `simulate_lwa_rdc2.py`
+Synthetic LWA RDC2 with moving targets and stored truth (`--scenario showcase|box|angle|multi|amplitude`),
+for testing the array processing.
+* **In:** nothing (all settings are options).
+* **Out:** RDC2 HDF5 (`--output`), e.g. `~/project/$USER/lwa_radar/contrib/onohlson/data/sim_dd_box_rdc2.h5`.
+* **Data files:** SSMIF (stand positions and cable delays).
+
+#### `new_two_path_sim.py`
+Two-ray LFM channel simulation: a constant path plus one whose delay follows a sine or triangle wave.
+* **In:** nothing (all settings are options).
+* **Out:** stereo I/Q WAV (`--output`, default `data/new_two_path_sim.wav`).
+* **Data files:** none.
+
+#### `flex_daxiq_recorder.py`
+Records FlexRadio DAX IQ streams over TCP to WAV (settings at the top of the file). Not used
+for the LWA data.
+* **In:** a FlexRadio on the network.
+* **Out:** `iq_ch<N>_<kHz>kHz.wav` in the current folder.
+* **Data files:** none.
+
+### Library modules
+
+Imported by the scripts; not run on their own.
 
 | Module | Contents |
 | --- | --- |
@@ -57,34 +384,7 @@ path.
 | `plotting_utils.py` | Figures only (arrays → PNG) and video assembly |
 | `cli.py` | Shared command-line flag groups and the export command line |
 
-
-Files the scripts read are in `tools/resources/`, so copying `tools/` is all a
-machine needs:
-
-| File | Used by | What |
-| --- | --- | --- |
-| `hfrnet_stations.csv` | codar_stations, scan_lfm, sky maps, station map | HFRnet station table (`codar_stations.py --add` merges new exports) |
-| `map_outlines.npz` | station map | Natural Earth coastlines, borders, states (`map_utils.py --build`) |
-| `giro_stations.txt` | station map | GIRO ionosonde list (DIDBase Fast Station List) |
-| `giro/<URSI>_<date>.txt` | station map, `ionosonde.py` | GIRO FastChar characteristics for the hop-count estimates |
-| `ssmif/LD021_0001.tgz` | every LWA command (`$LWA_SSMIF`) | station description for 2023-12-09 |
-
-## Commands and the inputs they accept
-
-| Command | RDC0 | RDC1 | RDC2 | RDC2P | RDC3 |
-| --- | :-: | :-: | :-: | :-: | :-: |
-| `plot_spectrogram.py` (`--average` for a mean spectrum) | ✓ | | | | |
-| `plot_power_delay_profile.py` (delay vs time, plus its time average) | ✓ | ✓ | ✓ * | | |
-| `plot_delay_doppler.py` / `sliding_delay_doppler.py` | ✓ | ✓ | ✓ | | ✓ |
-| `plot_doppler_time.py` | ✓ | ✓ | ✓ * | | |
-| `plot_phase_doppler.py` (`--kind delay-time` or `doppler-time`) / `sliding_phase_doppler.py` | ✓ | ✓ | ✓ * | ✓ | |
-| `calibrate_array.py` | ✓ | ✓ | ✓ | | |
-| `check_array_calibration.py` | ✓ | ✓ | ✓ | | |
-| `scan_lfm.py` (which chirp bandwidths and sweep rates compress) | ✓ | | | | |
-
-`plot_station_map.py` (receiver, stations, paths, midpoints and reflection points) needs no recording.
-
-\* uses the RDC1 retained inside the RDC2 file.
+### How a script chooses its input
 
 Each command uses the most-processed stored stage that still fits the request.
 For example, a delay-Doppler plot of an RDC2 uses the stored frames. It recomputes
@@ -105,7 +405,12 @@ same data export an RDC1 once.
 
 * **Time axis.** Seconds from the first sweep of the original RDC0 export. The
   same instant keeps the same time in every later file. `--tstart/--tend` use
-  this axis. UTC is shown when known (TBN always; WAV only with `--start-utc`).
+  this axis. Plots label their time axes in UTC (hh:mm:ss) when the start is known (TBN
+  always; WAV only with `--start-utc`); `--time-axis seconds` labels them in seconds instead.
+* **Plot layout.** The parameter table sits left of the plot, level with its top and bottom;
+  `--no-metadata` leaves it out (the plot keeps its size). Time series (power-delay profile,
+  Doppler vs time, phase-Doppler vs time) have a 16:9 plot area, maps 4:3; colour bars sit
+  0.12 in from their plot.
 * **Channels.** `--stands` accepts `"5"`, `"1-10,20"`, `first` or `all`; `--pol`
   accepts x, y or both; `--bad-stands` accepts none or status (stands flagged in the SSMIF).
   * Single-receiver plots default to the first stand, both pols, incoherently summed.
@@ -203,7 +508,7 @@ transmitter's sweep settings.
 ### 0. Station description (every command)
 
 ```bash
-export LWA_SSMIF=/path/to/LD021_0001.tgz   # once per shell or job script (bash)
+export LWA_SSMIF=~/project/$USER/lwa_radar/contrib/onohlson/tools/resources/ssmif/LD021_0001.tgz   # once per shell or job (bash)
 LWA_SSMIF=/path/to/LD021_0001.tgz python tools/...   # or for one command
 python tools/... --ssmif /path/to/LD021_0001.tgz     # or as a flag
 ```
@@ -278,10 +583,14 @@ nothing in the table fits.
    resets cannot be measured. Its bandwidth is then scanned ±100 Hz on whole
    sweeps (`--fine-span`), since the lag peak fixes it only to some tens of Hz and
    whole sweeps need it to ~1 Hz. These are flagged "not in table".
-5. **Present or not.** Each waveform is dechirped on 10 s of whole sweeps. It is
+5. **Present or not.** Each waveform is compressed on 10 s of whole sweeps. It is
    present when the delay profile peaks (contrast ≥ `--min-contrast-db`) and the
-   peak needs that bandwidth: the contrast must drop ≥ 3 dB at ±50 Hz. That
-   rejects profiles whose floor alone gives a high contrast.
+   peak needs that bandwidth: its local contrast (peak over the median of the
+   ±5 ms around it) must drop ≥ 3 dB at the bandwidth error where a real echo of
+   that waveform loses 6 dB. That is ±50 Hz for the −99.26 kHz / 2 Hz CODARs, but
+   ±400 Hz or more for −220.58 kHz / 4 Hz, whose echo hardly defocuses at ±50 Hz.
+   The test rejects profiles whose floor alone gives a high contrast, including the
+   broad hump a strong station on another waveform leaves in the profile.
 
 The dechirped test: when the sweep is wider than the 100 kHz band, the same chirp
 rate also compresses at other sweep rates with the bandwidth scaled to keep k.
@@ -289,10 +598,12 @@ On 25 ms pieces tiling a sweep, the true rate puts every piece's echo in one
 delay bin; a wrong rate splits it between delays. Its result for every rate is
 printed as the "cross-check" line of each waveform and kept in the JSON.
 
-The plot has four panels: the lag-product spectrum (waveforms found in colour,
-table waveforms dotted, lag peaks as triangles), the reset coherence against trial
-sweep rate, the bandwidth scan, and the delay profile (echo delays labelled,
-copies x).
+The plot has four panels: the lag-product spectrum (waveforms found in colour, #1 blue,
+#2 cyan, #3 purple; table waveforms dotted; the picked lag peaks as triangles, in a found
+waveform's colour; an open triangle where a waveform was found by testing the station table
+rather than from a picked peak: the 4 strongest peaks above 8 dB, `--lag-peaks`/`--lag-min-db`), the reset coherence against trial
+sweep rate, the bandwidth scan, and the delay profile (echo delays labelled; after the
+sideband CLEAN, the profile before it drawn faintly behind).
 
 On 060287_010274515 (13.5 MHz) the two lag peaks match the table: −99.259 kHz at
 2 Hz (ARG1/DCSR/ESTR/…; resets 1.998 ± 0.002 Hz) and −51.468 kHz at 2 Hz (BML1,
@@ -306,15 +617,14 @@ The whole-sweep profiles use the matched filter, so every delay is reachable. (T
 Copies are not echoes. The compressed delay profile has weaker copies of each
 echo at the same Doppler: gating sidebands in symmetric pairs at ±s around it
 (±5.18 ms for the 13.5 MHz CODARs, ±10.31 ms for BML), and, in dechirped data only,
-the sweep-wrap replica at +(fs−|B|)/|k| when |B| ≠ fs. The scan marks them with an x, lists
-them under their echo, and does not count them as echoes; plot_delay_doppler
+the sweep-wrap replica at +(fs−|B|)/|k| when |B| ≠ fs. The scan lists them under their echo
+in its report and JSON, and does not count them as echoes; plot_delay_doppler
 does the same with the strongest cells, and the summary folds any that slip
 through into the echo's `copies` column.
 
 `scan_lfm.py` removes the comb from its delay profiles by default (the same CLEAN on the
 whole-sweep matched filter, every order that fits in half a sweep; `--keep-sidebands` turns it
-off). The plot draws the profile before the CLEAN faintly behind it, and marks with x only the
-copies still in the profile. The comb spacing is measured to a fraction of a lag bin (a parabola
+off). The plot draws the profile before the CLEAN faintly behind it. The comb spacing is measured to a fraction of a lag bin (a parabola
 through each first-order peak), so the predicted position of order n stays on its peak; Peter's
 `detect_comb` keeps whole bins, which puts the higher orders a few bins off.
 
@@ -389,7 +699,7 @@ python tools/plot_delay_doppler.py s13p5_rdc1.h5 --stands all --tstart 0 --tend 
 python tools/sliding_delay_doppler.py s13p5_rdc1.h5 --stands all --integration-time 120 --hop-time 30 \
     --output dd_video
 python tools/plot_phase_doppler.py s13p5_rdc1.h5 --stands all --kind doppler-time --output pd.png
-python tools/sliding_phase_doppler.py s13p5_rdc1.h5 --stands all --output pd_video
+python tools/sliding_phase_delay_doppler.py s13p5_rdc1.h5 --stands all --output pd_video
 ```
 
 Delay-Doppler plots and videos default to one frame over the whole selection;
@@ -472,7 +782,15 @@ How a station is chosen:
 height the measured elevation implies (mirror model, spherical Earth), e.g.
 `1F 257km or 2E`. More hops mean a lower reflection, so the choice is the hop
 count whose height is plausible: F region (180–450 km) first, then E / low F1
-(90–180 km), then either only within the elevation tolerance (marked `?`).
+(90–180 km), then either only within the elevation tolerance (marked `?`). An E / low-F1
+hop is offered only when the frequency can reflect there: its equivalent vertical frequency
+f·cos(incidence) must be at most 4.5 MHz below 150 km or 6 MHz at 150–180 km (a little
+above daytime foE and foF1), so at 13–26 MHz on these paths it is usually ruled out.
+The station panel beside the sky map lists the matching stations by network, then per
+peak the verdict and a small table: station, great-circle bearing from the receiver,
+Δaz (peak azimuth minus that bearing), distance, and fit (hop count, layer and virtual
+height). Stations that pass the azimuth and elevation tests are in bold; `~` marks a
+station listed with the opposite sweep sign, `?` a fit only within the elevation tolerance.
 Other hop counts that also fit are listed after "or": elevation alone cannot
 tell one F hop from two E hops, and the group delays of the alternatives differ
 by only ~0.1 ms. For any station and elevation:
@@ -491,8 +809,11 @@ and whose bearing and a 1–3 hop path fit its direction (the same test as the s
 maps), and each is drawn with the hop count its elevation gives. Paths are
 coloured per network and hop count, with the elevation range and number of
 signals in the legend. Run it after the delay-Doppler jobs; `--files 4515` and
-`--min-snr` narrow it down. Stations can also be given by hand (`CODE@ELEV` or
-`CODE:HOPS`):
+`--min-snr` narrow it down. Labels are placed clear of the paths, markers and each
+other (with a thin leader line when moved out): one file's map, or any map of up to
+8 stations, labels each station; a bigger one labels each network once (the legend
+lists the codes); `--labels stations|networks|none` overrides that. Stations can
+also be given by hand (`CODE@ELEV` or `CODE:HOPS`):
 
 ```bash
 python tools/plot_station_map.py --from-summary --min-snr 10 \
@@ -501,7 +822,8 @@ python tools/plot_station_map.py --from-summary --files 5465 --band 24.55 --band
     --sweep-rate 2 --date 2023-12-09 --output ../plots/paths_5465.png    # plus every matching station, in grey
 ```
 
-**Ionosondes (GIRO).** The GIRO ionosondes inside the map are drawn as stars, from
+**Ionosondes (GIRO).** The GIRO ionosondes that set a hop count on the map are drawn as
+stars (`--ionosondes none` hides them); ionosondes loaded but not used are not drawn. Their list comes from
 `tools/resources/giro_stations.txt` (the DIDBase Fast Station List). With GIRO
 FastChar files in `tools/resources/giro/` (the default `--iono-data`), the hop count comes from
 the measured ionosphere instead of a fixed range of layer heights. Each file is one
@@ -561,10 +883,16 @@ Auto-aimed videos write `look_directions.csv` (az/el per frame) into the
 ## Everything for every file (cluster)
 
 `slurm/slurm_all.sh` reruns the standard plots for all ten 2023-12-09 files, one
-after another, in one job: `sbatch slurm_all.sh`. Its log is
-`slurm/out/slurm_all.out` and is replaced on each run. Create `slurm/out` once:
-SLURM does not create the folder, and a job whose log can't be opened fails without
-output. Per file:
+after another, in one job. Submit it from the `slurm` folder:
+
+    cd ~/project/$USER/lwa_radar/contrib/onohlson/slurm
+    mkdir -p out                  # once: SLURM does not create the log folder
+    sbatch slurm_all.sh
+
+Its log is `slurm/out/slurm_all.out` and is replaced on each run (a job whose log
+can't be opened fails without output, so `out/` must exist). The raw recordings are
+read from `RAW` (`sbatch --export=ALL,RAW=/other/folder slurm_all.sh` to change it);
+everything else is relative to the project folder. Per file:
 
 1. spectrogram of the first 5 s;
 2. `scan_lfm` (with `--json`);
@@ -572,7 +900,8 @@ output. Per file:
    `tools/strong_waveforms.py`): an RDC1 holding only the delays around its echoes,
    named by its waveform (`<file>_rdc1_bw99p259_fsweep2.h5`); the PDP; Doppler vs
    time; the x-pol calibration (`<file>_x_cal_<tag>.h5`); and the sliding array
-   delay-Doppler video with sky maps and station identification.
+   delay-Doppler video (one MVDR beam at the strongest arrival) with sky maps (up to 3
+   peaks marked and named), plus the middle frame of each video as a PNG.
 
 Then it redraws the station maps (all files, and one per file) from the array
 directions in the summary, and prints the merged summary. Steps that finished in
@@ -599,7 +928,7 @@ description), and `--full` adds every metadata key and the processing history:
     python tools/rdc_info.py --find ../data --file 060287_010274515 --bandwidth -99259.377 \
         --sweep-rate 2 --d-min 12.7 --d-max 22.1 --verbose    # what would be reused, and why not
 
-Outputs (`/project/6003738/onohlson/`):
+Outputs (`~/project/$USER/lwa_radar/contrib/onohlson/`):
 
 ```
 plots/2023-12-09/
@@ -612,8 +941,8 @@ plots/2023-12-09/
     <file>_pdp_<tag>.png                                  one per strong waveform (tag: bw99p259_fsweep2)
     <file>_doppler_time_<tag>.png
     <file>_x_ADD_mvdr_<tag>/                              sliding array delay-Doppler
-      delay_doppler.mp4, look_directions.csv
-      angle_plot/angle_maps.mp4                           sky maps
+      delay_doppler.mp4, delay_doppler_frame.png, look_directions.csv
+      angle_plot/angle_maps.mp4, angle_maps_frame.png     sky maps
     <file>_station_map.png, <file>_station_map.csv
 data/
   <file>_rdc1_<tag>.h5                                    RDC1 of one waveform, delays around its echoes
@@ -692,63 +1021,4 @@ python tools/plot_delay_doppler.py clean_rdc2.h5 --beamformer conventional \
   --calibration cal_13p5.h5 --angle-output sky_cal.png --output dd_cal.png
 ```
 
-Tests: `lwa_env/bin/python -m unittest discover -s tests` (needs h5py and
-soundfile; LSL is not needed, because a fake station and synthetic TBN bytes are used).
-
-## Migrating from the previous scripts
-
-| Old | New |
-| --- | --- |
-| `splitTBNfix.py` | `preprocess_tbn.py`. It scans frame headers without LSL and finds captures by timetag (frame order inside a capture varies, and late frames can arrive after the next capture). It reports complete, partial, missing and late captures and gaps (`--report-only`), and cuts time ranges (`--tend` is an end time, `-r/-d` became `--chunk`). Trimming is no longer needed before export: exports read raw TBN with their own reader and place every frame by its timetag. |
-| `rdc_export.py --stage N`, `tbn_export_rdcN.py` | `export_rdc0.py`, `export_rdc1.py`, `export_rdc2.py`, new `export_rdc2p.py`, `export_rdc3.py` |
-| `dechirp_plot.py`, `plot_filter_output.py` (and the interim `plot_dechirp.py`, `plot_power_delay.py`) | `plot_power_delay_profile.py`: one figure with delay vs time and the time-averaged profile |
-| `doppler_time_plot.py`, `spectrogram.py` | `plot_doppler_time.py`, `plot_spectrogram.py` |
-| `phase_doppler_plot.py`, `phase_doppler_time_plot.py` | `plot_phase_doppler.py --kind delay-time / doppler-time` |
-| `array_delay_doppler.py`, `sliding_array_delay_doppler.py` | `plot_delay_doppler.py`, `sliding_delay_doppler.py` with `--beamformer` |
-| `rdc_cache.py`, `rdc_plot.py`, `rdc_plot_input.py`, `wav_rdc.py` | `rdc_io.py`, `rdc_utils.RDCView`, `wav_utils.py` |
-| `array_calibration_check.py` | `check_array_calibration.py` (positional input) |
-
-Renamed flags:
-* `--rdc0-input/--rdc1-input/--rdc2-input` are now the positional input.
-* `--stand` became `--stands`.
-* `--channel-combine` became `--combine`.
-* `--drop-bad-stands`/`--keep-bad-stands`/`--operational-only` became
-  `--bad-stands none|status`. The hand-made `BAD_LWA_STANDS` list (and
-  `--bad-stands list/both`) was removed: it was built under a different station
-  description and named the wrong stands under the dated SSMIF. Use the SSMIF
-  status flags plus the flags in a calibration file.
-* The four `--reference-gate-*` flags became `--reference-gate FREQ[,DUTY[,PHASE]]`.
-* `--dry-run-size` became `--dry-run`.
-* `--no-store-rdc1` became `--no-keep-rdc1`.
-* `--angle-plot-output`/`--angle-output` (HDF5) became `--angle-output` (PNG, or a
-  directory for videos). `--angle-top-n`/`--angle-source` became `--angle-cells N`.
-* `--angle-delay-ms`/`--angle-doppler-hz` were removed; use `--angle-cells`.
-
-Removed flags:
-* `--max-stand`, `--channel-chunk-size`, `--compression-level` (fixed at gzip
-  level 4), `--rdc0-dtype/--rdc0-compression/--rdc0-compression-level` (temporary
-  RDC0 uses lzf).
-* `--rdc0-cache/--keep-temp-rdc0`, `--rdc2-frame-index` (use `--tstart`).
-* `--auto-delay-sweeps/--auto-delay-half-width`, `--streaming`, `--interactive`,
-  `--units`, `--quiet`.
-* `--pfb` (LSL SpecMaster averaged spectrum).
-* The six `--lfm-overlay-*` manual overlay settings (`--overlay-lfm` draws the estimate).
-* `--no-estimate-lfm-gate`.
-* `--az-min/--az-max/--el-min/--el-max` (full sky; step via `--angle-step`).
-* `--angle-plot-vmin/vmax` and `--beam-pattern-vmin/vmax` (maps are dB re peak,
-  range via `--angle-range-db`).
-* `--angle-flat-fallback/--angle-flat-threshold-db`,
-  `--angle-delay-radius-bins/--angle-doppler-radius-bins/--angle-min-snapshots`
-  (cells use ±1 delay × ±2 Doppler bins).
-* `--mvdr-covariance/--mvdr-background-percentile` (MVDR beams always use the
-  quietest 80 % of cells).
-* `--frame-hop-sweeps` became `--frame-step`.
-
-Behaviour changes:
-* Array plots no longer read raw TBN; export first.
-* The auto look direction is found from the strongest cells, not the whole
-  window, and is logged to `look_directions.csv` in videos.
-* The "virtual range" axis and km rows were removed, because delays are relative.
-* Phase-Doppler estimate times are now centred on the sweeps they use
-  (previously half a sweep early).
-* `LFMWaveform.waveform` always has exactly `sweep_length` samples.
+Tests: see "Environment" above.

@@ -95,6 +95,33 @@ class SummaryTests(unittest.TestCase):
         doa = pdd.doa_findings([(-85.0, 21.0)], [(155, 20)], power_db, delay, np.linspace(-1, 1, 64), info, [])
         self.assertAlmostEqual(doa[0]["snr_db"], rows[0]["snr_db"], delta=0.3)
 
+    def test_echo_direction_is_the_one_seen_most(self):
+        """With --looks the 2nd/3rd sky-map peaks often land on the main echo's cell too; its direction is
+        still the peak that recurs (060287_010274635: ONC at az -34.4, others jumping between 65-125 and -70)."""
+        log = str(self.d / su.LOG_NAME)
+        rng = np.random.default_rng(2)
+        rows = []
+        stray = [(101, 22), (-68, 21), (76, 24), (66, 22), (125, 19)]
+        for i in range(26):
+            base = dict(bandwidth_hz=-99259.377, sweep_rate_hz=2, sample_rate_hz=1e5, frame_t0_s=30 * i,
+                        frame_t1_s=30 * i + 120, delay_ms=18.53, doppler_hz=0.2)
+            rows.append(dict(base, kind="echo", snr_db=52 + rng.normal()))
+            rows.append(dict(base, kind="doa", snr_db=52, az_deg=-34.4 + 0.1 * rng.normal(), el_deg=7 + 0.5 * rng.normal(),
+                             station="ONC: VJOR/VROC", candidate_stations="VJOR VROC"))
+            for j in (0, 1):
+                az, el = stray[(2 * i + j) % len(stray)]
+                rows.append(dict(base, kind="doa", snr_db=52, az_deg=az + 0.3 * rng.normal(), el_deg=el,
+                                 station="XXX: wrong" if j else ""))
+        su.record(log, "sliding_delay_doppler", "060287_010274635_rdc1.h5", self.d / "video", rows, total_frames=26)
+        (r,) = [r for r in rows_of(log) if r["kind"] == "echo"]
+        self.assertAlmostEqual(float(r["az_deg"]), -34.4, delta=0.3)
+        self.assertAlmostEqual(float(r["el_deg"]), 7, delta=0.5)
+        self.assertLess(float(r["az_spread_deg"]), 1.0)
+        self.assertEqual(r["station"], "ONC: VJOR/VROC")
+        self.assertRegex(r["notes"], r"direction az -34\.\d el \d\.\d in 26 frame\(s\), also az ")
+        merged = rows_of(su.merged_path(log))
+        self.assertAlmostEqual(float(merged[0]["az_deg"]), -34.4, delta=0.3)
+
     def test_a_long_video_gives_a_few_rows(self):
         """60 frames x (3 echoes + their pairs of gating copies + a noise cell + 2 sky-map peaks) -> 3 rows."""
         log = str(self.d / su.LOG_NAME)

@@ -61,7 +61,7 @@ def main():
                 (f"Gate: {estimate['gate']['frequency_hz']:.4g} Hz, duty {estimate['gate']['duty'] * 100:.0f}%, "
                  f"phase {estimate['gate']['phase_s'] * 1e3:.2f} ms") if estimate.get("gate") else "Gate: not detected"]))
         plots.plot_spectrogram(f, t0 + t, power_db, args.title or "Spectrogram", args.output, args.vmin, args.vmax,
-                               rows, notes, footer, estimate if args.overlay_lfm else None)
+                               rows, notes, footer, estimate if args.overlay_lfm else None, utc0=view.utc_at(0.0))
     print(f"Wrote {args.output}")
 
 

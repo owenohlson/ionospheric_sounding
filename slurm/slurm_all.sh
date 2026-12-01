@@ -1,7 +1,7 @@
 #!/bin/bash
 #SBATCH --job-name=slurm_all
 #SBATCH --account=def-peterdri
-#SBATCH --output=/project/6003738/onohlson/slurm/out/slurm_all.out
+#SBATCH --output=out/slurm_all.out
 #SBATCH --open-mode=truncate
 #SBATCH --cpus-per-task=1
 #SBATCH --mem=32G
@@ -12,13 +12,15 @@
 # Every plot for every 2023-12-09 file, one file after another, then the station maps. One job,
 # one log (slurm/out/slurm_all.out, replaced each run).
 #
-#   sbatch slurm_all.sh                                         # all ten files
+#   cd slurm && mkdir -p out                                    # once: SLURM does not make the log folder
+#   sbatch slurm_all.sh                                         # all ten files (submit from slurm/)
 #   sbatch --export=ALL,FILES="060287_010274515 060287_010275465" slurm_all.sh     # only these
 #   sbatch --export=ALL,SKIP_EXISTING=0 slurm_all.sh            # redo steps that finished earlier
 #   sbatch --export=ALL,REUSE=0 slurm_all.sh                    # make new RDC1s / calibrations, not reuse old ones
 #
 # Steps that finished in an earlier run are skipped, so if the job hits its time limit, submit it
-# again and it carries on where it stopped. (slurm/out must exist: mkdir -p slurm/out.)
+# again and it carries on where it stopped. Every path is relative to the project folder (the parent
+# of slurm/) except the raw recordings, RAW (sbatch --export=ALL,RAW=/other/folder to change it).
 #
 # Per file:
 #   1. spectrogram of the first seconds (raw TBN, first stand)
@@ -36,9 +38,10 @@
 #      b. power-delay profile (all stands, both pols, NAVG_S seconds of sweeps per column)
 #      c. Doppler vs time (all stands, both pols)
 #      d. x-pol self-calibration: ../data/<file>_x_cal_<tag>.h5 (reused if present; else any other x_cal of the file)
-#      e. sliding array delay-Doppler (x pol, calibrated) over the delay window: MVDR sky maps, one MVDR beam
-#         (panel) per sky-map peak (up to LOOKS), and station identification of each peak (their directions
-#         go to the summary for the station map)
+#      e. sliding array delay-Doppler (x pol, calibrated) over the delay window: one MVDR beam at the strongest
+#         arrival (LOOKS panels), MVDR sky maps with up to ANGLE_PEAKS peaks marked and named (their directions
+#         go to the summary for the station map); each video also leaves its middle frame as a PNG
+#         (delay_doppler_frame.png, angle_plot/angle_maps_frame.png)
 #      Plots are named <file>_<plot>_<tag>, or <file>_<plot>_<tag>_<window> when a waveform has several windows.
 # Then: the station maps from the summary's array directions (always redrawn), and the merged summary.
 # A failed step is reported and the steps that need its output are skipped; the rest carry on.
@@ -50,7 +53,7 @@ FILES_ALL="060287_010274515 060287_010274635 060287_010274747 060287_010274866 0
 FILES=${FILES:-$FILES_ALL}
 
 # ---------------------------------------------------------------- settings
-RAW=/home/onohlson/projects/def-peterdri/LWA_Data/2023-12-09
+RAW=${RAW:-/home/onohlson/projects/def-peterdri/LWA_Data/2023-12-09}   # raw TBN recordings (outside the project)
 DATA=../data                                     # preprocessed .dat in, RDC1 / calibration files out
 PLOTS=../plots/2023-12-09                        # <PLOTS>/<file>/<file>_<plot>[_<tag>].png
 SCAN_STANDS=1,2,20,60,100,150,200,250            # scan_lfm: 8 stands x 2 pols
@@ -81,8 +84,9 @@ DD_VMAX=45                                       # frame's median]; fixed so vid
 BEAMFORMER=mvdr                                  # delay-Doppler beams: mvdr (sharper, suppresses the other arrivals)
 ANGLE_METHOD=mvdr                                # sky maps (the DoA in the summary): mvdr gives each arrival its own
 ANGLE_STEP=1                                     # sharp peak (1 deg grid: mvdr peaks are narrow)
-LOOKS=3                                          # up to this many sky-map peaks, within PEAK_DB of the strongest:
-PEAK_DB=10                                       # each gets a delay-Doppler beam (panel), a station name and a DoA row
+LOOKS=1                                          # delay-Doppler beams (panels) per frame: 1 = the strongest arrival only
+ANGLE_PEAKS=3                                    # sky-map peaks marked and named per frame, within PEAK_DB of the
+PEAK_DB=10                                       # strongest; each gives a station name and a direction row
 SKIP_EXISTING=${SKIP_EXISTING:-1}                # 1: keep outputs from an earlier run
 REUSE=${REUSE:-1}                                # 1: use matching RDC1/RDC2 and x-pol calibrations already in
                                                  # DATA (python rdc_info.py --find; REUSE=0 makes new ones)
@@ -102,8 +106,14 @@ module load hdf5
 export MPLCONFIGDIR="${SLURM_TMPDIR:-/tmp}/mpl"
 export XDG_CACHE_HOME="${SLURM_TMPDIR:-/tmp}/cache"
 mkdir -p "$MPLCONFIGDIR" "$XDG_CACHE_HOME"
-source /project/6003738/onohlson/lwa_env/bin/activate
-cd /project/6003738/onohlson/tools
+# The project folder holds tools/, slurm/, data/, plots/ and lwa_env/ side by side. It is found from
+# where the job was submitted (submit from slurm/: cd slurm && sbatch slurm_all.sh), or from this
+# script's folder when it is run with bash.
+HERE=${SLURM_SUBMIT_DIR:-$(cd "$(dirname "$0")" && pwd)}
+if [[ -d "$HERE/tools" ]]; then ROOT=$HERE; else ROOT=$(cd "$HERE/.." && pwd); fi
+[[ -d "$ROOT/tools" ]] || { echo "No tools/ folder next to $HERE: submit from the slurm folder"; exit 1; }
+source "$ROOT/lwa_env/bin/activate"
+cd "$ROOT/tools"
 export LWA_SSMIF=$(pwd)/resources/ssmif/LD021_0001.tgz   # shipped in tools/resources
 mkdir -p "$PLOTS"
 export LFM_SUMMARY=$(realpath "$PLOTS")/processing_summary.csv    # one summary for every plot below
@@ -233,7 +243,7 @@ process_file() {
             --integration-time "$DD_INT" --hop-time "$DD_HOP" --d-min "$DMIN" --d-max "$DMAX" --vmin "$DD_VMIN" --vmax "$DD_VMAX" \
             --output "$OUT/${F}_x_ADD_${BEAMFORMER}_${LABEL}" --angle-output "$OUT/${F}_x_ADD_${BEAMFORMER}_${LABEL}/angle_plot" \
             --angle-cells 0 --angle-method "$ANGLE_METHOD" --angle-step "$ANGLE_STEP" --angle-range-db 10 \
-            --angle-peaks "$LOOKS" --looks "$LOOKS" --angle-peak-db "$PEAK_DB" --codar-stations
+            --angle-peaks "$ANGLE_PEAKS" --looks "$LOOKS" --angle-peak-db "$PEAK_DB" --codar-stations
     done
 }
 

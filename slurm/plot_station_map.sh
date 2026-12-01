@@ -1,7 +1,7 @@
 #!/bin/bash
 #SBATCH --job-name=plot_station_map
 #SBATCH --account=def-peterdri
-#SBATCH --output=/project/6003738/onohlson/slurm/out/plot_station_map.out
+#SBATCH --output=out/plot_station_map.out
 #SBATCH --cpus-per-task=1
 #SBATCH --mem=4G
 #SBATCH --time=00:15:00
@@ -26,8 +26,14 @@ export XDG_CACHE_HOME="${SLURM_TMPDIR:-/tmp}/cache"
 mkdir -p "$MPLCONFIGDIR" "$XDG_CACHE_HOME"
 
 # Virtual environment
-source /project/6003738/onohlson/lwa_env/bin/activate
-cd /project/6003738/onohlson/tools
+# The project folder holds tools/, slurm/, data/, plots/ and lwa_env/ side by side. It is found from
+# where the job was submitted (submit from slurm/: cd slurm && sbatch plot_station_map.sh), or from this
+# script's folder when it is run with bash.
+HERE=${SLURM_SUBMIT_DIR:-$(cd "$(dirname "$0")" && pwd)}
+if [[ -d "$HERE/tools" ]]; then ROOT=$HERE; else ROOT=$(cd "$HERE/.." && pwd); fi
+[[ -d "$ROOT/tools" ]] || { echo "No tools/ folder next to $HERE: submit from the slurm folder"; exit 1; }
+source "$ROOT/lwa_env/bin/activate"
+cd "$ROOT/tools"
 
 # No recording or station description needed: stations, coastlines, GIRO ionosondes and their
 # 2023-12-09 data (hop counts) come from resources/ (copied with the tools). Receiver: LWA1.

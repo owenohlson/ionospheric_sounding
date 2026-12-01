@@ -65,7 +65,8 @@ def _per_map(markers):
 
 
 def identify_sources(ctx, frame_t0, markers, args, idents=None):
-    """Per sky map, per peak: annotation dict (or None); and side-panel lines. ``markers`` holds a
+    """Per sky map, per peak: annotation dict (or None); and the station panel's items
+    (plotting_utils.draw_side_panel). ``markers`` holds a
     list of (az, el) peaks per map. ``idents`` collects the codar_stations.Identification of each
     peak (with the receiver), in map then peak order, for the summary."""
     cs, view = ctx["cs"], ctx["view"]
@@ -74,7 +75,7 @@ def identify_sources(ctx, frame_t0, markers, args, idents=None):
     rx = cs.Receiver(ctx["lat"], ctx["lon"], float(view.fc), float(view.fs), float(view.prf),
                      float(view.bandwidth), when)
     cands = cs.candidates(ctx["stations"], rx)
-    lines = cs.panel_header(rx, cands, len(ctx["stations"]), args.codar_stations or None)
+    items = cs.panel_items(cands)
     annotations = []
     markers = _per_map(markers)
     for i, peaks in enumerate(markers):
@@ -83,15 +84,15 @@ def identify_sources(ctx, frame_t0, markers, args, idents=None):
             ident = cs.identify(az, el, cands, rx, az_tol=args.station_az_tol)
             if idents is not None:
                 idents.append((ident, rx))
-            name = f"Map {i + 1}" if len(markers) > 1 else "Sky map"
-            lines += ["", f"{name}, peak {j + 1}: az {az:.1f}, el {el:.1f} deg"] + cs.describe(ident, max_rows=3)
+            name = f"Cell {i + 1}, peak {j + 1}" if len(markers) > 1 else f"Peak {j + 1}"
+            items += [dict(kind="gap")] + cs.peak_items(name, az, el, ident, max_rows=3)
             if ident.confident:
                 pts = [(m.bearing_deg, el) for m in ident.matches if m.passed]
                 per_map.append(dict(label=ident.label, points=pts))
             else:
                 per_map.append(None)
         annotations.append(per_map)
-    return annotations, lines
+    return annotations, items
 
 
 def sky_peaks(args, processor, spec, R, grid):
@@ -258,8 +259,8 @@ def run(args, video=False):
     stations = station_context(args, view) if processor is not None and args.angle_output else None
     grid = (np.arange(-180, 180, args.angle_step), np.arange(0, 90 + 0.5 * args.angle_step, args.angle_step))
     title = args.title or ("Delay-Doppler" + (f" ({args.beamformer} beam)" if array and args.beamformer != "incoherent" else ""))
-    dd_video = plots.FrameVideo(args.output, "delay_doppler", args.framerate, args.keep_frames) if video else None
-    angle_video = (plots.FrameVideo(args.angle_output, "angle_maps", args.framerate, args.keep_frames)
+    dd_video = plots.FrameVideo(args.output, "delay_doppler", args.framerate, args.keep_frames, args.still) if video else None
+    angle_video = (plots.FrameVideo(args.angle_output, "angle_maps", args.framerate, args.keep_frames, args.still)
                    if video and args.angle_output else None)
     looks = []
     findings = []

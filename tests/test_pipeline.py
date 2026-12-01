@@ -300,7 +300,7 @@ class ScriptTests(unittest.TestCase):
             self.skipTest("ffmpeg not installed")
         self.run_tool("sliding_delay_doppler.py", self.d / "r2.h5", "--output", self.d / "vid")
         self.assertTrue((self.d / "vid" / "delay_doppler.mp4").exists())
-        self.run_tool("sliding_phase_doppler.py", self.d / "p.h5", "--output", self.d / "pvid", "--frame-step", 8)
+        self.run_tool("sliding_phase_delay_doppler.py", self.d / "p.h5", "--output", self.d / "pvid", "--frame-step", 8)
         self.assertTrue((self.d / "pvid" / "phase_doppler.mp4").exists())
 
 

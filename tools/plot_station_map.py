@@ -135,7 +135,8 @@ def path_rows(stations, picks, rx_lat, rx_lon, max_hops=3, iono=None, when=None,
             else:
                 row["how"] = f"ionosonde: {freq_mhz or c.frequency_hz / 1e6:.2f} MHz is above the MUF of every hop count"
         if el is not None and not row["ionosonde"] and not hops:
-            best, alts = cs.choose_hops(cs.hop_options(dist, el, max_hops=max_hops))
+            best, alts = cs.choose_hops(cs.hop_options(dist, el, max_hops=max_hops,
+                                                       freq_mhz=freq_mhz or c.frequency_hz / 1e6))
             prefix = row["how"] + "; " if row["how"].startswith("ionosonde") else ""
             if best is None:
                 row["how"] = prefix + "elevation fits no hop count; drawn as 1 hop"
@@ -203,7 +204,9 @@ def summary_paths(signals, stations, rx_lat, rx_lon, max_hops=3, iono=None, iono
     for g in groups.values():
         els = [s["el"] for s in g["signals"]]
         if not g.get("ionosonde"):
-            best, alts = cs.choose_hops(cs.hop_options(g["distance"], float(np.median(els)), max_hops=max_hops))
+            freq = g["signals"][0].get("freq_mhz") if g["signals"] else None
+            best, alts = cs.choose_hops(cs.hop_options(g["distance"], float(np.median(els)), max_hops=max_hops,
+                                                       freq_mhz=freq))
             if best is not None and best.hops == g["hops"]:
                 g.update(height=best.height_km, layer=best.layer,
                          alternatives="/".join(f"{a.hops}{a.layer}" for a in alts))
@@ -227,9 +230,64 @@ def extent_of(points, pad=3.0, min_span=12.0):
     return lo0, lo1, max(la0, -85), min(la1, 85)
 
 
-def draw(rows, others, points, rx, title, output, outlines=None, ionosondes=()):
-    """``ionosondes``: [(ionosonde.Station, state)], state "used" (its data set a hop count), "data" (data
-    loaded, not needed) or "" (none); drawn where they fall inside the map."""
+def place_labels(fig, ax, items, obstacles, placed=()):
+    """Put each label where it overlaps no other label, path or marker, starting on the side of its point
+    away from its path (``away``, a direction in data coordinates) and moving round and outward; a label
+    that has moved out gets a thin leader line. ``items``: dicts with x, y, text, away and the text style;
+    ``obstacles``: (n, 2) points in display coordinates. A label with ``optional`` set is left out when
+    no place is free; any other goes on its preferred side regardless."""
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    frame = ax.get_window_extent(renderer)
+    obs = np.asarray(obstacles, float).reshape(-1, 2)
+    taken = list(placed)
+    for it in items:
+        anchor = ax.transData.transform((it["x"], it["y"]))
+        mine = np.hypot(*(obs - anchor).T) > 9 if len(obs) else np.zeros(0, bool)
+        others = obs[mine]
+        base = np.degrees(np.arctan2(it["away"][1], it["away"][0])) if np.any(it["away"]) else -45.0
+        style = {k: it[k] for k in ("fontsize", "color", "weight") if k in it}
+        chosen = None
+        for radius in (6, 14, 24, 36, 50, 66):
+            for turn in (0, 30, -30, 60, -60, 90, -90, 135, -135, 180):
+                a = np.radians(base + turn)
+                dx, dy = radius * np.cos(a), radius * np.sin(a)
+                ha = "left" if dx > 2 else ("right" if dx < -2 else "center")
+                va = "bottom" if dy > 2 else ("top" if dy < -2 else "center")
+                t = ax.annotate(it["text"], (it["x"], it["y"]), xytext=(dx, dy), textcoords="offset points",
+                                ha=ha, va=va, zorder=8, **style)
+                box = t.get_window_extent(renderer).expanded(1.08, 1.25)
+                free = (frame.x0 <= box.x0 and box.x1 <= frame.x1 and frame.y0 <= box.y0 and box.y1 <= frame.y1
+                        and not any(box.overlaps(b) for b in taken)
+                        and not (len(others) and np.any((others[:, 0] > box.x0) & (others[:, 0] < box.x1)
+                                                        & (others[:, 1] > box.y0) & (others[:, 1] < box.y1))))
+                if free:
+                    chosen = (t, box, radius, dx, dy)
+                    break
+                t.remove()
+            if chosen:
+                break
+        if chosen is None:
+            if it.get("optional"):
+                continue
+            a = np.radians(base)
+            t = ax.annotate(it["text"], (it["x"], it["y"]), xytext=(6 * np.cos(a), 6 * np.sin(a)),
+                            textcoords="offset points", ha="left" if np.cos(a) >= 0 else "right",
+                            va="bottom" if np.sin(a) >= 0 else "top", zorder=8, **style)
+            chosen = (t, t.get_window_extent(renderer), 6, 0, 0)
+        t, box, radius, dx, dy = chosen
+        if radius > 6:
+            ax.annotate("", (it["x"], it["y"]), xytext=(dx, dy), textcoords="offset points", zorder=7,
+                        arrowprops=dict(arrowstyle="-", lw=0.5, color=it.get("color", "k"), shrinkA=0, shrinkB=3))
+        taken.append(box)
+    return taken
+
+
+def draw(rows, others, points, rx, title, output, outlines=None, ionosondes=(), label_mode="stations"):
+    """``ionosondes``: [ionosonde.Station] to draw (the ones whose data set a hop count), where they fall
+    inside the map. ``label_mode``: "stations" (each station's code), "networks" (one label per network,
+    for maps with many stations; the legend lists the codes) or "none". Labels are placed clear of
+    the paths, markers and each other (``place_labels``)."""
     rx_name, rx_lat, rx_lon = rx
     pts = [(rx_lat, rx_lon)] + [(r["lat"], r["lon"]) for r in rows] + [(p[1], p[2]) for p in points] \
         + [(c.lat_deg, c.lon_deg) for c in others]
@@ -288,9 +346,11 @@ def draw(rows, others, points, rx, title, output, outlines=None, ionosondes=()):
         ax.plot(x, y, color="#c8c8c8", lw=0.6, zorder=2)
         sx, sy = proj(c.lon_deg, c.lat_deg)
         ax.plot(sx, sy, "^", color="#b0b0b0", ms=5, zorder=3)
-        ax.annotate(c.code, (sx, sy), xytext=(3, -8), textcoords="offset points", fontsize=6, color="#999999")
 
     colors = plt.rcParams["axes.prop_cycle"].by_key()["color"]
+    marks = []                                    # display-coordinate obstacles for the labels: (lon, lat) now
+    lines_ll = []
+    station_labels = []                           # (code, network, colour, x, y, away)
     groups = {}                                   # one colour and legend entry per network and hop count
     for r in rows:
         groups.setdefault((r["network"], r["hops"]), []).append(r)
@@ -322,31 +382,37 @@ def draw(rows, others, points, rx, title, output, outlines=None, ionosondes=()):
             ax.plot(x, y, color=col, lw=1.4, zorder=4, label=label if j == 0 else None)
             sx, sy = proj(r["lon"], r["lat"])
             ax.plot(sx, sy, "^", color=col, ms=8, mec="k", mew=0.5, zorder=6)
-            ax.annotate(r["code"], (sx, sy), xytext=(5, 3), textcoords="offset points", fontsize=7, color=col,
-                        weight="bold")
+            lines_ll.append((x, y))
+            away = (sx - x[-6], sy - y[-6]) if len(x) > 6 else (1.0, 0.0)   # from the path towards the station
+            station_labels.append((r["code"], r["network"], col, sx, sy, away))
             for la, lo in r["sky"]:
                 px, py = proj(lo, la)
+                marks.append((px, py))
                 ax.plot(px, py, "o" if r["hops"] == 1 else "s", ms=7, mfc="white", mec=col, mew=1.4, zorder=5)
             for la, lo in r["ground"]:
                 px, py = proj(lo, la)
                 ax.plot(px, py, "x", ms=6, color=col, mew=1.4, zorder=5)
-    shown = {"used": False, "data": False, "": False}
-    for st, state in ionosondes:
+    other_labels = []
+    for st in ionosondes:
         px, py = proj(st.lon_deg, st.lat_deg)
         if not (x0 < px < x1 and y0 < py < y1):
             continue
-        shown[state] = True
-        style = dict(used=dict(mfc="k", mec="k", ms=10), data=dict(mfc="#777777", mec="#777777", ms=8))
-        ax.plot(px, py, "*", zorder=6, **style.get(state, dict(mfc="none", mec="#9a9a9a", ms=7)))
-        ax.annotate(st.code, (px, py), xytext=(4, -9), textcoords="offset points", fontsize=7 if state else 6,
-                    color="k" if state == "used" else "#777777", weight="bold" if state == "used" else None)
+        ax.plot(px, py, "*", mfc="k", mec="k", ms=10, zorder=6)
+        marks.append((px, py))
+        other_labels.append(dict(x=px, y=py, text=st.code, away=(1.0, -1.0), fontsize=7, color="k", weight="bold"))
     for name, lat, lon in points:
         px, py = proj(lon, lat)
         ax.plot(px, py, "*", color="k", ms=9, zorder=6)
-        ax.annotate(name, (px, py), xytext=(4, -9), textcoords="offset points", fontsize=7)
+        marks.append((px, py))
+        other_labels.append(dict(x=px, y=py, text=name, away=(1.0, -1.0), fontsize=7, color="k"))
     rxx, rxy = proj(rx_lon, rx_lat)
     ax.plot(rxx, rxy, "D", color="k", ms=8, zorder=7)
-    ax.annotate(rx_name, (rxx, rxy), xytext=(6, -12), textcoords="offset points", fontsize=9, weight="bold")
+    marks.append((rxx, rxy))
+    for c in others:
+        sx, sy = proj(c.lon_deg, c.lat_deg)
+        marks.append((sx, sy))
+        other_labels.append(dict(x=sx, y=sy, text=c.code, away=(1.0, -1.0), fontsize=6, color="#999999",
+                                 optional=True))
 
     handles, labels = ax.get_legend_handles_labels()
     from matplotlib.lines import Line2D
@@ -356,11 +422,10 @@ def draw(rows, others, points, rx, title, output, outlines=None, ionosondes=()):
     if others:
         handles.append(Line2D([], [], color="#c8c8c8", marker="^", mfc="#b0b0b0", mec="#b0b0b0",
                               label="other stations matching the waveform"))
-    for state, label, kw in (("used", "GIRO ionosonde used for hop counts", dict(mfc="k", mec="k", ms=10)),
-                             ("data", "GIRO ionosonde (data loaded, not needed)", dict(mfc="#777777", mec="#777777")),
-                             ("", "GIRO ionosonde (no data loaded)", dict(mfc="none", mec="#9a9a9a"))):
-        if shown[state]:
-            handles.append(Line2D([], [], marker="*", ls="", label=label, **kw))
+    if any(x0 < proj(st.lon_deg, st.lat_deg)[0] < x1 and y0 < proj(st.lon_deg, st.lat_deg)[1] < y1
+           for st in ionosondes):
+        handles.append(Line2D([], [], marker="*", ls="", mfc="k", mec="k", ms=10,
+                              label="GIRO ionosonde used for hop counts"))
     ax.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, -0.01), ncol=2, fontsize=8, frameon=False)
     ax.set_xticks([])
     ax.set_yticks([])
@@ -371,6 +436,48 @@ def draw(rows, others, points, rx, title, output, outlines=None, ionosondes=()):
                  "else fixed layer heights.")
     fig.text(0.99, 0.005, note, ha="right", fontsize=6, color="#888888")
     fig.tight_layout()
+
+    # labels last, once the layout is fixed: clear of every path, marker and other label. Draw first:
+    # the map's equal aspect moves the axes box at draw time, so display positions before it are stale
+    fig.canvas.draw()
+    def dense(points, step=3.0):                  # a path as display points every few pixels
+        pts = ax.transData.transform(np.column_stack(points))
+        out = [pts[:1]]
+        for a, b in zip(pts[:-1], pts[1:]):
+            n = max(1, int(np.hypot(*(b - a)) // step))
+            out.append(a + (b - a) * (np.arange(1, n + 1)[:, None] / n))
+        return np.vstack(out)
+    obstacles = [dense(xy) for xy in lines_ll]
+    obstacles.append(ax.transData.transform(np.asarray(marks, float).reshape(-1, 2)))
+    obstacles.append(ax.transData.transform([(proj(r["lon"], r["lat"])) for r in rows] or np.zeros((0, 2))))
+    obstacles = np.vstack([o for o in obstacles if len(o)]) if obstacles else np.zeros((0, 2))
+    # markers are about 8 pt across: keep labels off their whole footprint, not just their centres
+    centres = ax.transData.transform(np.asarray(marks + [proj(r["lon"], r["lat"]) for r in rows], float).reshape(-1, 2))
+    rim = 7 * fig.dpi / 72
+    ring = np.array([(dx, dy) for dx in np.linspace(-rim, rim, 5) for dy in np.linspace(-rim, rim, 5)])
+    obstacles = np.vstack([obstacles] + [centres + d for d in ring])
+    fig.canvas.draw()
+    rx_text = ax.annotate(rx_name, (rxx, rxy), xytext=(6, -12), textcoords="offset points", fontsize=9,
+                          weight="bold", zorder=8)
+    placed = [rx_text.get_window_extent(fig.canvas.get_renderer())]
+    items = []
+    if label_mode == "stations":
+        seen = set()
+        for code, network, col, sx, sy, away in station_labels:
+            if code not in seen:
+                seen.add(code)
+                items.append(dict(x=sx, y=sy, text=code, away=away, fontsize=7, color=col, weight="bold"))
+    elif label_mode == "networks":
+        nets = {}
+        for code, network, col, sx, sy, away in station_labels:
+            nets.setdefault(network or code, []).append((col, sx, sy, away))
+        for net, members in nets.items():
+            xs_, ys_ = np.array([m[1] for m in members]), np.array([m[2] for m in members])
+            away = np.mean([np.asarray(m[3]) / max(np.hypot(*m[3]), 1e-12) for m in members], axis=0)
+            i = int(np.argmax(xs_ * away[0] + ys_ * away[1]))           # the member furthest out that way
+            items.append(dict(x=xs_[i], y=ys_[i], text=net, away=away, fontsize=8, color=members[0][0],
+                              weight="bold"))
+    place_labels(fig, ax, items + other_labels, obstacles, placed)
     fig.savefig(output, dpi=200)
     plt.close(fig)
 
@@ -395,8 +502,11 @@ def main(argv=None):
     p.add_argument("--skip-empty", action="store_true",
                    help="With --from-summary: if no signal has a direction, say so and exit with status 3 "
                         "(skipped) instead of an error")
-    p.add_argument("--ionosondes", choices=["giro", "none"], default="giro",
-                   help="Draw the GIRO ionosondes inside the map (station list: --giro-stations)")
+    p.add_argument("--ionosondes", choices=["used", "none"], default="used",
+                   help="Draw the GIRO ionosondes whose data set a hop count (station list: --giro-stations)")
+    p.add_argument("--labels", choices=["auto", "stations", "networks", "none"], default="auto",
+                   help="Station labels on the map: each station's code, one per network, or none "
+                        "(auto: stations for one --files file or up to 8 stations, else networks)")
     p.add_argument("--giro-stations", default=ionosonde.STATION_LIST, help="GIRO station list (default: shipped)")
     p.add_argument("--iono-data", default=ionosonde.GIRO_DATA, metavar="DIR",
                    help="Folder of GIRO FastChar files (<URSI>_<date>.txt): hop counts from the ionosonde profile "
@@ -468,19 +578,14 @@ def main(argv=None):
     title = args.title or (f"{rx_name}: HF radar paths and reflection points" +
                            (f" ({args.band:g} MHz)" if args.band else ""))
     marks = []
-    if args.ionosondes == "giro" and os.path.exists(args.giro_stations):
+    if args.ionosondes == "used" and os.path.exists(args.giro_stations):
         used = {r["ionosonde"] for r in rows if r.get("ionosonde")}
-        for st in ionosonde.load_station_list(args.giro_stations):
-            state = "used" if st.code in used else ("data" if iono and st.code in iono else "")
-            same = [i for i, (o, _) in enumerate(marks) if abs(o.lat_deg - st.lat_deg) < 0.3
-                    and abs(o.lon_deg - st.lon_deg) < 0.3]
-            if same:                                         # one marker per site (WP937 / WI937, IF843 / AC843)
-                if state and not marks[same[0]][1]:
-                    marks[same[0]] = (st, state)
-                continue
-            marks.append((st, state))
-        marks.sort(key=lambda m: m[1] != "")                 # stations with data drawn last (on top)
-    draw(rows, others, points, (rx_name, rx_lat, rx_lon), title, args.output, ionosondes=marks)
+        marks = [st for st in ionosonde.load_station_list(args.giro_stations) if st.code in used]
+    labels = args.labels
+    if labels == "auto":                     # one file: its stations; several files: one label per network
+        one_file = bool(args.files) and "," not in args.files
+        labels = "stations" if one_file or len({r["code"] for r in rows}) <= 8 else "networks"
+    draw(rows, others, points, (rx_name, rx_lat, rx_lon), title, args.output, ionosondes=marks, label_mode=labels)
 
     print(f"{'Station':8s} {'dist km':>8s} {'bearing':>8s} {'elev':>6s} {'hops':>5s} {'h km':>6s}  "
           f"reflection points (lat, lon)")

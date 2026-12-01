@@ -1,7 +1,7 @@
 #!/bin/bash
 #SBATCH --job-name=simulate_lwa_rdc2
 #SBATCH --account=def-peterdri
-#SBATCH --output=/project/6003738/onohlson/slurm/out/simulate_lwa_rdc2.out
+#SBATCH --output=out/simulate_lwa_rdc2.out
 #SBATCH --cpus-per-task=1
 #SBATCH --mem=16G
 #SBATCH --time=1:00:00
@@ -26,8 +26,14 @@ export XDG_CACHE_HOME="${SLURM_TMPDIR:-/tmp}/cache"
 mkdir -p "$MPLCONFIGDIR" "$XDG_CACHE_HOME"
 
 #Virtual environment
-source /project/6003738/onohlson/lwa_env/bin/activate
-cd /project/6003738/onohlson/tools
+# The project folder holds tools/, slurm/, data/, plots/ and lwa_env/ side by side. It is found from
+# where the job was submitted (submit from slurm/: cd slurm && sbatch simulate_lwa_rdc2.sh), or from this
+# script's folder when it is run with bash.
+HERE=${SLURM_SUBMIT_DIR:-$(cd "$(dirname "$0")" && pwd)}
+if [[ -d "$HERE/tools" ]]; then ROOT=$HERE; else ROOT=$(cd "$HERE/.." && pwd); fi
+[[ -d "$ROOT/tools" ]] || { echo "No tools/ folder next to $HERE: submit from the slurm folder"; exit 1; }
+source "$ROOT/lwa_env/bin/activate"
+cd "$ROOT/tools"
 
 # Run script
 python simulate_lwa_rdc2.py \

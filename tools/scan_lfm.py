@@ -98,6 +98,7 @@ class Candidate:
         self.fine = None            # bandwidth scan: (offsets from self.bandwidth [Hz], contrast [dB])
         self.scan_peak_hz = None    # documented waveforms: where the scan peaks, relative to the table bandwidth
         self.best_bandwidth = self.best_db = self.prominence_db = None
+        self.test_offset_hz = None   # bandwidth error at which a real echo would lose 6 dB (the prominence test)
         self.delay_ms = self.profile = None
         self.echoes = []            # [(delay ms, SNR dB)], copies excluded (lfm.local_snr_db)
         self.copies = []            # [dict(delay_ms, db, kind, offset_ms, of_delay_ms)]: gating / sweep-wrap copies
@@ -135,7 +136,8 @@ class ScanOptions:
     lag_min_db: float = 8.0      # dB over the median of the lag-median spectrum (its noise is tighter than one lag)
     match_tolerance: float = 0.003            # relative chirp-rate tolerance of a table match (or 3 lag bins)
     min_contrast_db: float = 10.0
-    min_prominence_db: float = 3.0            # contrast drop at +/- fine_span / 2 from the bandwidth used
+    min_prominence_db: float = 3.0            # local-contrast drop a bandwidth error that costs a real echo
+                                              # 6 dB must cause (lfm.bandwidth_test_offset_hz; >= fine_span / 2)
     fine_span: float = 100.0                  # bandwidth scan of waveforms not in the table [Hz]
     fine_step: float = 2.0
     fine_seconds: float = 10.0
@@ -354,15 +356,20 @@ def scan(iq, fs, fc=None, utc0=None, opts=None):
             c.best_bandwidth = c.bandwidth                # as documented
         d, c.profile = profile(c.best_bandwidth)
         c.best_db = lfm.contrast_db(c.profile)
-        side = max(lfm.contrast_db(profile(c.best_bandwidth + x)[1]) for x in (-o.fine_span / 2, o.fine_span / 2))
-        c.prominence_db = c.best_db - side
+        # the peak must need its bandwidth: its local contrast (over the +/-5 ms around it, so a broad hump
+        # from another station's chirp does not count) must drop where a real echo would lose 6 dB
+        c.test_offset_hz = lfm.bandwidth_test_offset_hz(fs, c.best_bandwidth, c.rate, start_hz=o.fine_span / 2)
+        here = lfm.local_contrast_db(c.profile, d)
+        side = max(lfm.local_contrast_db(p, dd) for dd, p in
+                   (profile(c.best_bandwidth + x) for x in (-c.test_offset_hz, c.test_offset_hz)))
+        c.prominence_db = here - side
         if not c.best_db >= o.min_contrast_db:
             c.reject = f"contrast {c.best_db:.1f} dB < {o.min_contrast_db:g} dB"
         elif not c.prominence_db >= o.min_prominence_db:
-            c.reject = (f"contrast {c.best_db:.1f} dB but only {c.prominence_db:.1f} dB above +/-{o.fine_span / 2:g} Hz "
-                        "away (the profile's floor, not an echo)")
-        say(f"  {c.label():24s} {c.kind:19s} contrast {c.best_db:5.1f} dB, {c.prominence_db:+5.1f} dB vs "
-            f"+/-{o.fine_span / 2:g} Hz  [{'; '.join(c.sources)}]" + (f"  rejected: {c.reject}" if c.reject else ""),
+            c.reject = (f"local contrast {here:.1f} dB, only {c.prominence_db:.1f} dB above +/-{c.test_offset_hz:g} Hz "
+                        "away, where a real echo loses 6 dB (the profile's floor, not an echo)")
+        say(f"  {c.label():24s} {c.kind:19s} contrast {c.best_db:5.1f} dB (local {here:.1f}), {c.prominence_db:+5.1f} dB "
+            f"vs +/-{c.test_offset_hz:g} Hz  [{'; '.join(c.sources)}]" + (f"  rejected: {c.reject}" if c.reject else ""),
             flush=True)
         if c.reject:
             continue
@@ -596,6 +603,7 @@ def main():
                    lag_peaks=[dict(chirp_rate_hz_per_s=k, db=db) for k, db in r.lag_peaks],
                    waveforms=[dict(bandwidth_hz=c.best_bandwidth, sweep_rate_hz=c.rate, kind=c.kind,
                                    contrast_db=c.best_db, prominence_db=c.prominence_db,
+                                   bandwidth_test_hz=c.test_offset_hz,
                                    sweep_rate_snr_db=c.aligned_db, chirp_rate_hz_per_s=c.chirp_rate,
                                    lag_chirp_rate_hz_per_s=c.lag_k, bandwidth_scan_peak_offset_hz=c.scan_peak_hz,
                                    sweep_rate_test=c.rate_test, sweep_rate_basis=c.rate_basis,

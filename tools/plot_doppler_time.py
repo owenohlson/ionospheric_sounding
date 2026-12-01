@@ -32,7 +32,8 @@ def main():
         ("Delay band", f"{delay[0]:.3f}-{delay[-1]:.3f} ms"), ("Integration", f"{integration:g} s"),
         ("Hop", f"{hop:g} s"), ("Slow window", window), ("Combine", args.combine)]
     plots.plot_doppler_time(times[0] + t, fd[keep], ru.to_db(power[:, keep]), args.title or "Doppler vs time",
-                            args.output, args.vmin, args.vmax, rows, footer=cli.gap_footer(gaps.any(), view.gap_fill))
+                            args.output, args.vmin, args.vmax, rows, footer=cli.gap_footer(gaps.any(), view.gap_fill),
+                            utc0=view.utc_at(0.0))
     print(f"Wrote {args.output}")
 
 

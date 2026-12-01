@@ -105,6 +105,10 @@ class StationTests(unittest.TestCase):
         scci = ident.matches[0]
         self.assertEqual((scci.config.code, scci.hops, scci.layer), ("SCCI", 1, "F"))
         self.assertTrue(any(" 1F " in line for line in cs.describe(ident)))
+        # an E hop is offered only when the frequency can reflect there
+        e_alt = cs.choose_hops(cs.hop_options(1261, 21.0, freq_mhz=3.0))[1]
+        self.assertTrue(any(a.layer == "E" for a in e_alt))
+        self.assertFalse(any(o.layer == "E" for o in cs.hop_options(1261, 21.0, freq_mhz=13.5)))
         lines = cs.hop_table("SCCI", 23.0, self.stations, receiver="lwasv")
         self.assertIn("chosen", lines[2])
 
@@ -168,7 +172,11 @@ class StationTests(unittest.TestCase):
         self.assertEqual(bare.codar_stations, [])               # bare flag -> built-in table
         # the synthetic file has no UTC, so no date filter: NEW1 (added later) stays a candidate
         self.assertEqual(annotations[0][0]["label"], "SLO: ARG1/NEW1/PTC1")
-        self.assertTrue(any("unknown date" in line for line in lines))
+        self.assertIn("active station configurations match this waveform", lines[0]["text"])
+        peak = next(i for i in lines if i["kind"] == "peak")
+        table = next(i for i in lines if i["kind"] == "table")
+        self.assertEqual(table["columns"], ["Station", "Bearing", "Δaz", "Distance", "Fit"])
+        self.assertTrue(peak["named"] and table["bold"][0])                 # the station that passed, in bold
 
 
 if __name__ == "__main__":

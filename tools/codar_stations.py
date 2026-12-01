@@ -72,6 +72,16 @@ EARTH_RADIUS_KM = 6371.0
 C_KM_S = 299_792.458
 HEIGHT_RANGE_KM = (90.0, 450.0)    # virtual heights accepted for any sky-wave reflection
 F_LAYER_KM = (180.0, 450.0)        # F-region virtual heights (preferred); below is E / low F1
+# A reflection below the F region needs a low equivalent vertical frequency f cos(incidence): at most about
+# foE below 150 km and foF1 at 150-180 km. These caps sit a little above daytime values (foE ~3-4 MHz,
+# foF1 ~4.5-5.5 MHz), so an E / low-F1 hop is only offered when the frequency could use it.
+E_MAX_FV_MHZ = 4.5
+F1_MAX_FV_MHZ = 6.0
+PANEL_KEY = ["bearing: great-circle bearing from the receiver to the station",
+             "daz: peak azimuth minus that bearing",
+             "fit: hop count, layer and the virtual height that give the measured elevation "
+             "(mirror model; '?' only within the elevation tolerance, 'or' other hop counts that fit)",
+             "* station passes the azimuth and elevation tests; ~ listed with the opposite sign"]
 
 
 @dataclass(frozen=True)
@@ -264,8 +274,21 @@ def height_for_elevation(distance_km, elev_deg, hops=1):
     return EARTH_RADIUS_KM * (math.cos(b) / denom - 1.0)
 
 
-def hop_options(distance_km, elev_deg, el_tol=0.0, max_hops=3, heights=HEIGHT_RANGE_KM, f_layer=F_LAYER_KM):
-    """Virtual height, layer and group delay for 1..max_hops hops at this elevation and distance."""
+def low_layer_possible(distance_km, height_km, hops, freq_mhz):
+    """Whether a reflection at height_km (below the F region) can return freq_mhz on this hop: its
+    equivalent vertical frequency f cos(incidence) must be below E_MAX_FV_MHZ (under 150 km) or
+    F1_MAX_FV_MHZ (150-180 km)."""
+    elev = skywave(distance_km, height_km, hops)[0]
+    sin_i = EARTH_RADIUS_KM * math.cos(math.radians(elev)) / (EARTH_RADIUS_KM + height_km)
+    fv = freq_mhz * math.sqrt(max(0.0, 1.0 - sin_i ** 2))
+    return fv <= (E_MAX_FV_MHZ if height_km < 150.0 else F1_MAX_FV_MHZ)
+
+
+def hop_options(distance_km, elev_deg, el_tol=0.0, max_hops=3, heights=HEIGHT_RANGE_KM, f_layer=F_LAYER_KM,
+                freq_mhz=None):
+    """Virtual height, layer and group delay for 1..max_hops hops at this elevation and distance.
+    With ``freq_mhz``, a hop below the F region fits only if that frequency can reflect there
+    (``low_layer_possible``)."""
     out = []
     for hops in range(1, max_hops + 1):
         h = height_for_elevation(distance_km, elev_deg, hops)
@@ -277,6 +300,9 @@ def hop_options(distance_km, elev_deg, el_tol=0.0, max_hops=3, heights=HEIGHT_RA
             tol = lo <= heights[1] and hi >= heights[0]
         used = min(max(h, heights[0]), heights[1])
         layer = "" if not (exact or tol) else ("F" if used >= f_layer[0] else "E")
+        if layer == "E" and freq_mhz and not low_layer_possible(distance_km, used, hops, freq_mhz):
+            exact = tol = False
+            layer = ""
         delay = skywave(distance_km, used, hops)[1] / C_KM_S * 1e3
         out.append(HopOption(hops, h, exact, tol, layer, delay))
     return out
@@ -379,7 +405,7 @@ def identify(az_deg, el_deg, cands, rx, az_tol=4.0, el_tol=5.0, margin=3.0, heig
     for c in cands:
         bearing, dist = bearing_distance(rx.lat_deg, rx.lon_deg, c.lat_deg, c.lon_deg)
         m = Match(c, bearing, dist, _wrap(az_deg - bearing))
-        m.options = hop_options(dist, el_deg, el_tol, max_hops, heights)
+        m.options = hop_options(dist, el_deg, el_tol, max_hops, heights, freq_mhz=rx.tuning_hz / 1e6)
         best, m.alternatives = choose_hops(m.options)
         if best is not None:
             m.hops, m.layer, m.within_tol = best.hops, best.layer, best.within_tol
@@ -419,32 +445,68 @@ def identify(az_deg, el_deg, cands, rx, az_tol=4.0, el_tol=5.0, margin=3.0, heig
 
 
 def describe(ident, max_rows=4):
-    """Short lines for a side panel: the decision, then the best candidates (* = passed)."""
-    lines = ["-> " + ident.label if ident.confident else "-> not labelled: " + ident.label]
-    for m in ident.matches[:max_rows]:
+    """Short lines for a side panel: the decision, then a small table of the best candidates (see PANEL_KEY)."""
+    verdict = {"station": "station", "network": "network", "ambiguous": "not named", "none": "not named"}[ident.status]
+    lines = [f"  -> {ident.label}" if ident.confident else f"  -> {verdict}: {ident.label}"]
+    rows = ident.matches[:max_rows]
+    if rows:
+        lines.append("   station  bearing   daz  distance  fit")
+    for m in rows:
         if m.hops:
-            hop = f"{m.hops}{m.layer} {m.height_km:3.0f}km{'?' if m.within_tol else ''}"
+            hop = f"{m.hops}{m.layer} {m.height_km:3.0f} km{'?' if m.within_tol else ''}"
             if m.alternatives:
                 hop += " or " + "/".join(f"{a.hops}{a.layer}" for a in m.alternatives)
         else:
-            hop = "elev. no fit"
-        lines.append(f" {'*' if m.passed else ' '}{m.config.code + ('~' if sign_flipped(m.config) else ''):5s} "
-                     f"brg{_wrap(m.bearing_deg):6.1f} "
-                     f"daz{m.az_residual_deg:+5.1f} {m.distance_km:5.0f}km {hop}")
+            hop = "no hop count fits"
+        code = m.config.code + ("~" if sign_flipped(m.config) else "")
+        lines.append(f"  {'*' if m.passed else ' '}{code:7s} {_wrap(m.bearing_deg):7.1f} {m.az_residual_deg:+5.1f} "
+                     f"{m.distance_km:6.0f} km  {hop}")
     return lines
 
 
-def panel_header(rx, cands, n_configs, tables=None):
-    source = "built-in table" if not tables else ", ".join(os.path.basename(t) for t in tables)
-    when = rx.obs_date.isoformat() if rx.obs_date else "unknown date"
-    lines = [f"HF radar sources: HFRnet {source}",
-             f" ({n_configs} station configurations)",
-             f"Waveform {rx.sweep_rate_hz:g} Hz, {rx.bandwidth_hz / 1e3:+.3f} kHz,",
-             f"band {(rx.tuning_hz - rx.sample_rate_hz / 2) / 1e6:.4f}-{(rx.tuning_hz + rx.sample_rate_hz / 2) / 1e6:.4f}"
-             f" MHz, {when}:",
-             f" {len(cands)} active matching configurations"
-             + (f" ({sum(sign_flipped(c) for c in cands)} listed with the opposite sign, marked ~)"
-                if any(sign_flipped(c) for c in cands) else "")]
+def panel_items(cands):
+    """The top of the sky-map station panel as plotting_utils.draw_side_panel items: how many active
+    station configurations match the waveform, then the stations by network."""
+    flipped = sum(sign_flipped(c) for c in cands)
+    items = [dict(kind="title", text=f"{len(cands)} active station configurations match this waveform",
+                  note=f"{flipped} listed with the opposite sweep sign (marked ~)" if flipped else None)]
+    nets = {}
+    for c in cands:
+        nets.setdefault(c.network, set()).add(c.code)
+    if nets:
+        items.append(dict(kind="pairs", rows=[(net, ", ".join(sorted(codes))) for net, codes in sorted(nets.items())]))
+    return items
+
+
+def peak_items(name, az, el, ident, max_rows=3):
+    """One peak of the station panel: a heading with the verdict, then a table of the best candidates
+    (passing stations in bold)."""
+    minus = lambda text: text.replace("-", "−")         # noqa: E731  (typographic minus, as on the axes)
+    items = [dict(kind="peak", name=name, where=minus(f"az {az:.1f}°, el {el:.1f}°"),
+                  verdict=ident.label if ident.confident else f"not named: {ident.label}", named=ident.confident)]
+    rows, bold = [], []
+    for m in ident.matches[:max_rows]:
+        if m.hops:
+            fit = f"{m.hops}{m.layer} {m.height_km:.0f} km{'?' if m.within_tol else ''}"
+            if m.alternatives:
+                fit += " or " + "/".join(f"{a.hops}{a.layer}" for a in m.alternatives)
+        else:
+            fit = "none"
+        rows.append([m.config.code + ("~" if sign_flipped(m.config) else ""), minus(f"{_wrap(m.bearing_deg):.1f}°"),
+                     minus(f"{m.az_residual_deg:+.1f}°"), f"{m.distance_km:.0f} km", fit])
+        bold.append(m.passed)
+    if rows:
+        items.append(dict(kind="table", columns=["Station", "Bearing", "Δaz", "Distance", "Fit"], rows=rows,
+                          bold=bold))
+    return items
+
+
+def panel_header(rx, cands, n_configs=None, tables=None):
+    """First lines of the sky-map station panel: how many active station configurations match the
+    waveform, by network (the waveform, band and table are in the parameter table)."""
+    flipped = sum(sign_flipped(c) for c in cands)
+    lines = [f"{len(cands)} active station configurations match this waveform"
+             + (f" ({flipped} listed with the opposite sign, marked ~)" if flipped else "")]
     if cands:
         nets = {}
         for c in cands:

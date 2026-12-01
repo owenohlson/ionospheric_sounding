@@ -15,7 +15,7 @@ def main():
     args = p.parse_args()
     cli.validate(p, args)
     view, delay, pp, fd, power_db, lim, extra = ppd.phase_products(args)
-    video = plots.FrameVideo(args.output, "phase_doppler", args.framerate, args.keep_frames)
+    video = plots.FrameVideo(args.output, "phase_doppler", args.framerate, args.keep_frames, args.still)
     for n, i in enumerate(range(0, len(pp["times"]), max(1, args.frame_step))):
         if args.max_frames and n >= args.max_frames:
             break

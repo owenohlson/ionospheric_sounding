@@ -876,6 +876,58 @@ def local_snr_db(peak, power, delay_ms, at_ms, exclude_ms=(), window_ms=SNR_WIND
     return float(10 * np.log10(max(float(peak) - noise, 1e-30 * noise) / noise)), noise
 
 
+LOCAL_CONTRAST_MS = 5.0     # local_contrast_db: an echo is measured against the delays within this of it
+
+
+def local_floor(power, delay_ms, window_ms=LOCAL_CONTRAST_MS, block_ms=0.5):
+    """Median power within +/- window_ms of every delay bin (the profile wraps around the sweep), from
+    medians of block_ms blocks, so a sharp echo does not raise its own floor."""
+    p = np.asarray(power, float)
+    step = float(np.median(np.diff(np.asarray(delay_ms, float)))) if p.size > 1 else 1.0
+    nb = max(1, int(round(block_ms / step)))
+    m = -(-p.size // nb)
+    blocks = np.nanmedian(np.resize(p, m * nb).reshape(m, nb), axis=1)
+    h = min(max(1, int(round(window_ms / (nb * step)))), (m - 1) // 2)
+    if h < 1:
+        return np.full(p.size, np.nanmedian(p))
+    ext = np.concatenate([blocks[-h:], blocks, blocks[:h]])
+    floor = np.nanmedian(np.lib.stride_tricks.sliding_window_view(ext, 2 * h + 1), axis=1)
+    return np.repeat(floor, nb)[:p.size]
+
+
+def local_contrast_db(power, delay_ms, window_ms=LOCAL_CONTRAST_MS):
+    """Strongest sharp peak of a delay profile over its local floor (``local_floor``) [dB]. A broad hump,
+    such as another station's chirp compressed with the wrong reference, gives little: unlike
+    ``contrast_db``, only echoes stand out of their surroundings."""
+    p = np.asarray(power, float)
+    floor = local_floor(p, delay_ms, window_ms)
+    ok = np.isfinite(p) & (p > 0) & np.isfinite(floor) & (floor > 0)
+    return float(10 * np.log10(np.max(p[ok] / floor[ok]))) if ok.any() else float("nan")
+
+
+_TEST_OFFSETS = {}
+
+
+def bandwidth_test_offset_hz(fs, bandwidth, sweep_frequency, loss_db=6.0, start_hz=50.0, max_fraction=0.02):
+    """Bandwidth error at which a noise-free echo of this waveform loses ``loss_db`` of its peak in the
+    whole-sweep delay profile: start_hz, doubled until it does (at most max_fraction of |B|).
+
+    How fast an echo defocuses with a bandwidth error depends on the waveform: -99.26 kHz at 2 Hz
+    loses far more than 6 dB at 50 Hz, -220.58 kHz at 4 Hz (only 0.11 s of each sweep in the band)
+    under 1 dB. A test of whether a peak needs its bandwidth has to look this far away."""
+    key = (float(fs), round(float(bandwidth), 3), float(sweep_frequency), loss_db, start_hz, max_fraction)
+    if key not in _TEST_OFFSETS:
+        w = LFMWaveform(float(bandwidth), float(sweep_frequency), float(fs))
+        one = w.waveform * w.inband_mask()
+        x = np.roll(np.tile(one, 3), len(one) // 7)[None].astype(np.complex64)
+        peak = lambda b: float(np.max(compression_profile(x, fs, b, sweep_frequency, 0, max_sweeps=2)[1]))  # noqa: E731
+        p0, off, cap = peak(bandwidth), float(start_hz), max_fraction * abs(float(bandwidth))
+        while off < cap and 10 * np.log10(p0 / max(peak(bandwidth - off), peak(bandwidth + off))) < loss_db:
+            off *= 2
+        _TEST_OFFSETS[key] = min(off, max(cap, start_hz))
+    return _TEST_OFFSETS[key]
+
+
 def contrast_db(power):
     """Peak over median of a delay profile [dB]: how well an echo compressed."""
     p = np.asarray(power, float)

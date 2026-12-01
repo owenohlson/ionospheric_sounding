@@ -1,7 +1,7 @@
 #!/bin/bash
 #SBATCH --job-name=simulated_sliding_array_delay_doppler
 #SBATCH --account=def-peterdri
-#SBATCH --output=/project/6003738/onohlson/slurm/out/simulated_sliding_array_delay_doppler.out
+#SBATCH --output=out/simulated_sliding_array_delay_doppler.out
 #SBATCH --cpus-per-task=1
 #SBATCH --mem=16G
 #SBATCH --time=02:00:00
@@ -26,13 +26,19 @@ export XDG_CACHE_HOME="${SLURM_TMPDIR:-/tmp}/cache"
 mkdir -p "$MPLCONFIGDIR" "$XDG_CACHE_HOME"
 
 #Virtual environment
-source /project/6003738/onohlson/lwa_env/bin/activate
-cd /project/6003738/onohlson/tools
+# The project folder holds tools/, slurm/, data/, plots/ and lwa_env/ side by side. It is found from
+# where the job was submitted (submit from slurm/: cd slurm && sbatch simulated_sliding_array_delay_doppler.sh), or from this
+# script's folder when it is run with bash.
+HERE=${SLURM_SUBMIT_DIR:-$(cd "$(dirname "$0")" && pwd)}
+if [[ -d "$HERE/tools" ]]; then ROOT=$HERE; else ROOT=$(cd "$HERE/.." && pwd); fi
+[[ -d "$ROOT/tools" ]] || { echo "No tools/ folder next to $HERE: submit from the slurm folder"; exit 1; }
+source "$ROOT/lwa_env/bin/activate"
+cd "$ROOT/tools"
 
 # Run script
-#python tbn_sliding_array_delay_doppler.py --rdc2-input=/home/onohlson/projects/def-peterdri/onohlson/data/4747_rdc2_x.h5 --integration-time=120 --hop-time=30 --bandwidth=-99.25937700e3 --sweep-frequency=2 --vmin=50 --vmax=110 --output=/home/onohlson/projects/def-peterdri/onohlson/plots/4747_sliding_array_delay_doppler_120int_cb --framerate=5 --gap-fill=zero --angle-plot-output=/home/onohlson/projects/def-peterdri/onohlson/plots/4747_sliding_array_delay_doppler_120int_cb/cb_angle_plot --beamformer=conventional --d-min=217.5 --d-max=219.5 --carrier-frequency=24.55e6 --pol=x --angle-method=conventional --angle-plot-vmin=-12 --keep-frames --beam-pattern-output=/home/onohlson/projects/def-peterdri/onohlson/plots/4747_sliding_array_delay_doppler_120int_cb/beam_pattern.png
+#python tbn_sliding_array_delay_doppler.py --rdc2-input=../data/4747_rdc2_x.h5 --integration-time=120 --hop-time=30 --bandwidth=-99.25937700e3 --sweep-frequency=2 --vmin=50 --vmax=110 --output=../plots/4747_sliding_array_delay_doppler_120int_cb --framerate=5 --gap-fill=zero --angle-plot-output=../plots/4747_sliding_array_delay_doppler_120int_cb/cb_angle_plot --beamformer=conventional --d-min=217.5 --d-max=219.5 --carrier-frequency=24.55e6 --pol=x --angle-method=conventional --angle-plot-vmin=-12 --keep-frames --beam-pattern-output=../plots/4747_sliding_array_delay_doppler_120int_cb/beam_pattern.png
 
-#python tbn_sliding_array_delay_doppler.py --rdc2-input=/home/onohlson/projects/def-peterdri/onohlson/data/4747_rdc2.h5 --integration-time=120 --hop-time=30 --bandwidth=-99.25937700e3 --sweep-frequency=2 --vmin=50 --vmax=90 --output=/home/onohlson/projects/def-peterdri/onohlson/plots/4747_sliding_array_delay_doppler_120int_cb --nfft-doppler=1024 --framerate=5 --gap-fill=zero --angle-plot-output=/home/onohlson/projects/def-peterdri/onohlson/plots/4747_sliding_array_delay_doppler_120int_cb/cb_angle_plot --beamformer=conventional --d-min=217.5 --d-max=219.5 --carrier-frequency=24.55e6 --pol=x --angle-method=conventional --angle-plot-vmin=-15 --keep-frames --beam-pattern-output=/home/onohlson/projects/def-peterdri/onohlson/plots/4747_sliding_array_delay_doppler_120int_cb/beam_pattern.png
+#python tbn_sliding_array_delay_doppler.py --rdc2-input=../data/4747_rdc2.h5 --integration-time=120 --hop-time=30 --bandwidth=-99.25937700e3 --sweep-frequency=2 --vmin=50 --vmax=90 --output=../plots/4747_sliding_array_delay_doppler_120int_cb --nfft-doppler=1024 --framerate=5 --gap-fill=zero --angle-plot-output=../plots/4747_sliding_array_delay_doppler_120int_cb/cb_angle_plot --beamformer=conventional --d-min=217.5 --d-max=219.5 --carrier-frequency=24.55e6 --pol=x --angle-method=conventional --angle-plot-vmin=-15 --keep-frames --beam-pattern-output=../plots/4747_sliding_array_delay_doppler_120int_cb/beam_pattern.png
 
 #python tbn_sliding_array_delay_doppler.py --rdc2-input ../data/sim_dd_box_rdc2.h5 --output ../plots/sim_sliding_dd_box --angle-plot-output ../plots/sim_sliding_dd_box/sim_angle_video --beam-pattern-output ../plots/sim_sliding_dd_box/sim_beam_pattern.png --beamformer=conventional --pol=x --gap-fill=zero --vmin=-35 --vmax=10 --framerate=10
 
